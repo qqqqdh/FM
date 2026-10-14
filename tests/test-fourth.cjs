@@ -20,7 +20,8 @@ assert.deepEqual(G.upgradeSave(JSON.parse(JSON.stringify(s))),JSON.parse(JSON.st
 for(const c of [krB,nlB,deB,k4])c.pts=999;
 s.week=s.totalWeeks;assert(G.nextSeason(s));
 assert.equal(tier(krB),3);assert.equal(tier(nlB),2);assert.equal(tier(deB),3);assert.equal(tier(k4),3);
-assert.equal(s.promotionNews.length,292);assert(G.validSave(s));
+// Grouped lower leagues promote by their own rules (e.g. Italy Serie D sends nine group winners up).
+assert.equal(s.promotionNews.length,336);assert(G.validSave(s));
 assert(s.reserveSeasons.length>0);
 assert(s.reserveSeasons.every(x=>x.season===2026&&x.under23+x.over30<=x.players));
 assert.deepEqual(s.promotionHistory,s.promotionNews);

@@ -188,7 +188,8 @@ for (let season = 0; season < 3; season++) {
   assert(s.players.some(p=>p.history?.length>0),'historical season stats must be preserved');
   assert(s.academy.length >= 5);
   assert.equal(new Set(s.academy.map(p => p.name)).size, s.academy.length);
-  assert.equal(s.promotionNews.length, 292);
+  // Grouped lower leagues promote by their own rules (e.g. Italy Serie D sends nine group winners up).
+  assert.equal(s.promotionNews.length, 336);
   assert(s.leagues.every((l,i)=>s.clubs.filter(c=>c.league===i).length===l.teams.length));
   if (season === 0) { assert.equal(loan.club, owner); assert.equal(loan.loan, null); assert.notEqual(expiry.club, 0); }
 }

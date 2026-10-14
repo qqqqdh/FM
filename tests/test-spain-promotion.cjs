@@ -10,7 +10,7 @@ assert.deepEqual(thirdGroups.map(g => g.length), [20,20]);
 assert.deepEqual(fourthGroups.map(g => g.length), [18,18,18,18,18]);
 thirdGroups.forEach(group => group.forEach((club, i) => { club.pts = 100-i; }));
 const second = s.leagues.findIndex(l => l.flag === 'ES' && l.tier === 2);
-const droppingParents = new Set(G.standings(s, second).slice(-2).map(c => c.id));
+const droppingParents = new Set(G.standings(s, second).slice(-4).map(c => c.id));
 const relegated = thirdGroups.flatMap(group => {
   const forced = group.filter(c => droppingParents.has(G.reserveParent(s,c)?.id));
   return [...forced,...group.slice().reverse().filter(c => !forced.includes(c))].slice(0,5).map(c => c.id);
@@ -29,9 +29,10 @@ const movedUp = s.promotionNews.filter(n => n.from === s.leagues[fourth].name &&
 assert.deepEqual(new Set(movedDown), new Set(relegated));
 assert.equal(movedUp.length, 10);
 assert(champions.every(id => movedUp.includes(id)));
-assert.equal(s.promotionPlayoffs.length, 15);
-assert.equal(s.promotionPlayoffs.filter(t => t.round === 'semifinal').length, 10);
-assert.equal(s.promotionPlayoffs.filter(t => t.round === 'final').length, 5);
+const fourthPlayoffs = s.promotionPlayoffs.filter(t => t.league === s.leagues[fourth].name);
+assert.equal(fourthPlayoffs.length, 15);
+assert.equal(fourthPlayoffs.filter(t => t.round === 'semifinal').length, 10);
+assert.equal(fourthPlayoffs.filter(t => t.round === 'final').length, 5);
 assert(s.promotionPlayoffs.every(t => t.first.length === 2 && t.second.length === 2));
 assert(G.validSave(s));
 const invalid = structuredClone(s);

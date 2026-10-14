@@ -51,10 +51,11 @@ assert(G.validSave(legacy));
 // Both academies use the same generator; AI's larger cohort exercises the upper tail.
 s.clubs.slice(1).forEach(c => { c.facilities.youth = 8; });
 const p = G.roster(s)[0];
-Object.assign(p, {age:20, atk:109, def:109, tech:109, pace:109, potential:110, contract:2040});
-Object.keys(p.attributes).forEach(k => { p.attributes[k] = 109; });
+// The season bonus still works at the top of the scale and stops three points short of the ceiling.
+Object.assign(p, {age:20, atk:107, def:107, tech:107, pace:107, potential:110, contract:2040});
+Object.keys(p.attributes).forEach(k => { p.attributes[k] = 107; });
 s.week = s.totalWeeks; assert(G.nextSeason(s));
-assert.equal(G.ovr(p), 110);
+assert.equal(G.ovr(p), 108);
 assert(Object.values(p.attributes).every(n => n <= 110));
 const rookies = s.players.filter(p => p.id > G.CLUBS.length*22 && p.club > 0);
 assert(rookies.some(p => p.potential === 110));
