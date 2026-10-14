@@ -68,9 +68,19 @@
   const loanEnd = s => s.season + (s.week === s.totalWeeks ? 2 : 1);
   const reserveName = name => name === '빌럼 II' ? null : ({'바르셀로나 아틀레틱':'바르셀로나','레알 마드리드 카스티야':'레알 마드리드','세비야 아틀레티코':'세비야','레알 베티스 Deportivo':'레알 베티스','마리노스 B':'요코하마 F. 마리노스','고베 B':'비셀 고베','안데를레흐트 U23':'안더레흐트'})[name] || (/(?: B\d*| II| U-?23| 리저브(?:팀)?| Reserves?)$/.test(name) ? name.replace(/(?: B\d*| II| U-?23| 리저브(?:팀)?| Reserves?)$/, '') : name.startsWith('용 ') ? name.slice(2) : null);
   const under23Side = club => / U-?23$/.test(club.name) || club.name.startsWith('용 ');
+  // AI market passes never rename clubs or move them between leagues, so one lookup per club is enough for the pass.
+  let marketMemo = null;
+  const withMarketMemo = fn => {
+    if (marketMemo) return fn();
+    marketMemo = { parents: new Map(), wageCaps: new Map(), fits: new Map() };
+    try { return fn(); } finally { marketMemo = null; }
+  };
   const reserveParent = (s, club) => {
+    if (marketMemo?.parents.has(club.id)) return marketMemo.parents.get(club.id);
     const name = reserveName(club.name);
-    return name && s.clubs.find(c => c.id !== club.id && (c.name === name || c.name === `${name} 2`) && s.leagues[c.league].flag === s.leagues[club.league].flag);
+    const parent = name && s.clubs.find(c => c.id !== club.id && (c.name === name || c.name === `${name} 2`) && s.leagues[c.league].flag === s.leagues[club.league].flag);
+    marketMemo?.parents.set(club.id, parent);
+    return parent;
   };
   const reserveMinTier = (s,club) => reserveName(club.name) ? (['DE','KR','JP'].includes(s.leagues[club.league].flag) ? 3 : 2) : 1;
   const marketTick = s => s.season * 52 + s.week + (s.summerWeek || 0);
@@ -423,9 +433,10 @@
     }).sort((a,b) => b.score - a.score || a.p.id - b.p.id);
     return ranked.slice(0,3).filter((entry,i) => i === 0 || entry.score >= ranked[0].score - 4).map(entry => entry.p);
   }
-  function retentionMultiplier(s, p) {
+  function retentionMultiplier(s, p, cores = null) {
     if (p.club <= 0 || p.transferListed) return 1;
-    const rank = corePlayers(s,p.club).findIndex(q => q.id === p.id);
+    if (cores && !cores.has(p.club)) cores.set(p.club, corePlayers(s,p.club));
+    const rank = (cores ? cores.get(p.club) : corePlayers(s,p.club)).findIndex(q => q.id === p.id);
     return rank < 0 ? 1 : [2,1.8,1.6][rank];
   }
   function lineupScore(p, slot, tactics = null) { return tacticalValue(p, slot, tactics) * (.35 + p.fitness / 100 * .65) * suitability(p, slot) + detail(p).attributes.stamina * .06; }
@@ -735,7 +746,7 @@
   function makeOffer(s) {
     if (!windowOpen(s)) { s.incoming = []; return; }
     s.transferList ||= [];
-    const available = roster(s).filter(p => canRelease(s, p.id));
+    const squad = roster(s), available = squad.filter(p => canRelease(s, p.id, squad));
     if (!available.length) return;
     const listed = available.filter(p => s.transferList.includes(p.id) || p.transferListed);
     const chosenPool = (listed.length && rng(s) < 0.75) ? listed : available;
@@ -1188,23 +1199,31 @@
     for (const stat of ['atk','def','tech','pace']) develop(p,stat,growth-loss[stat]);
     if (loss.physical) for (const key of Object.keys(before)) physical[key] = clamp(before[key]-loss.physical,1,MAX_OVR);
   }
-  function aiTransfers(s) {
+  function aiTransfers(s) { withMarketMemo(() => aiTransferPass(s)); }
+  function aiTransferPass(s) {
     const traded = new Set(), buyers = new Set();
     const squads = windowOpen(s) ? clubRosters(s) : null;
+    // Squads keep s.players order (as roster() does); this pass moves players between clubs but never reorders s.players.
+    const order = squads ? new Map(s.players.map((p, i) => [p, i])) : null;
     if (squads) for (let i = 0; i < Math.ceil(s.clubs.length / 12); i++) {
       const buyer = 1 + Math.floor(rng(s) * (s.clubs.length - 1)), squad = squads[buyer];
       if (buyers.has(buyer)) continue;
       let deal = null;
       const club = s.clubs[buyer], sellers = [...new Set([...club.scouting.filter(r => r.remaining === 0).map(r => player(s,r.player)?.club).filter(id => id > 0), ...Array.from({length:6}, () => 1 + Math.floor(rng(s) * (s.clubs.length - 1)))])];
+      // Nothing moves until this buyer's best deal is chosen, so peer floors and core players hold for the whole scan.
+      const fit = q => clubFit(club,q);
+      const floors = new Map(), cores = new Map();
+      const floor = pos => {
+        if (!floors.has(pos)) { const peers = squad.filter(q => q.pos === pos); floors.set(pos, peers.length ? Math.min(...peers.map(fit)) : 45); }
+        return floors.get(pos);
+      };
       for (const seller of sellers) {
         if (buyer === seller) continue;
         const sellerSquad = squads[seller];
         for (const p of sellerSquad) {
-          const peers = squad.filter(q => q.pos === p.pos);
-          const fit = q => tacticalValue(q,detail(q).position,club.tactics);
-          if (traded.has(p.id) || p.age > 32 || !canRelease(s,p.id,sellerSquad) || fit(p) <= (peers.length ? Math.min(...peers.map(fit)) : 45) + 2) continue;
+          if (traded.has(p.id) || p.age > 32 || !canRelease(s,p.id,sellerSquad) || fit(p) <= floor(p.pos) + 2) continue;
           const outgoing = squad.length >= 25 ? squad.filter(q => q.pos === p.pos && fit(q) + 2 < fit(p) && canRelease(s,q.id,squad)).sort((a,b) => fit(a)-fit(b))[0] : null;
-          const fee = Math.max(1,Math.round(value(p) * (p.contract <= s.season+1 ? .6 : p.transferListed ? .8 : 1) * retentionMultiplier(s,p)));
+          const fee = Math.max(1,Math.round(value(p) * (p.contract <= s.season+1 ? .6 : p.transferListed ? .8 : 1) * retentionMultiplier(s,p,cores)));
           const terms = transferTerms(s,p,s.clubs[buyer],fee,squad.filter(q => q !== outgoing));
           if (!terms.ok) continue;
           const score = terms.score + (p.age <= 27 ? 3 : 0) - fee / Math.max(1,terms.budget) * 4;
@@ -1223,7 +1242,10 @@
       if (outgoing) movePlayer(s,outgoing,-1);
       spendTransferBudget(s,buyer,fee); receiveTransferIncome(s,seller,fee);
       p.salary = terms.salary; movePlayer(s,p,buyer);
-      squads[buyer] = roster(s,buyer); squads[seller] = roster(s,seller);
+      squads[seller] = squads[seller].filter(q => q !== p);
+      squads[buyer] = squad.filter(q => q !== outgoing);
+      const at = squads[buyer].findIndex(q => order.get(q) > order.get(p));
+      squads[buyer].splice(at < 0 ? squads[buyer].length : at, 0, p);
       recordTransfer(s,p,{text:`[세계 이적] ${p.name}: ${s.clubs[seller].name} → ${s.clubs[buyer].name} · ${fee}억`,season:s.season,week:s.week,from:seller,to:buyer,fee,player:p.id});
     }
     if (windowOpen(s)) { aiPromoteReservePlayers(s); aiReserveRecruitment(s); aiReserveLoans(s); aiLoans(s); }
@@ -1285,7 +1307,7 @@
     for (const c of shuffle(s,reserves)) {
       const parent = reserveParent(s,c), squad = squads[c.id];
       if (squad.length >= 25 || squad.filter(p => p.loan?.owner === parent.id).length >= 2 || rng(s) >= .45) continue;
-      for (const p of squads[parent.id].filter(p => p.age <= 20 && p.youthProduct && canRelease(s,p.id)).slice(-2)) {
+      for (const p of squads[parent.id].filter(p => p.age <= 20 && p.youthProduct && canRelease(s,p.id,squads[parent.id])).slice(-2)) {
         if (wage(p) > clubMarketCapacity(s,c).wage) continue;
         const fee = Math.max(1,Math.ceil(value(p)*.1));
         if (fee > clubMarketCapacity(s,c).budget) continue;
@@ -1416,17 +1438,32 @@
     const reason=peers.length?`${position} 보강 · 현 선수 최고 OVR ${ovr(peers[0])}`:`${position} 전문 선수 부족`;
     return {ok:true,salary,score:score+(productive?3:0),budget:capacity.budget,reason};
   }
+  // The wage cap depends only on league, origin and name; budgets still come from clubMarketCapacity directly.
+  function wageCap(s, club) {
+    if (!marketMemo) return clubMarketCapacity(s,club).wage;
+    if (!marketMemo.wageCaps.has(club.id)) marketMemo.wageCaps.set(club.id, clubMarketCapacity(s,club).wage);
+    return marketMemo.wageCaps.get(club.id);
+  }
+  // A player's fit at his own position for a club's tactics; attributes and tactics stay fixed during a market pass.
+  function clubFit(club, p) {
+    if (!marketMemo) return tacticalValue(p,detail(p).position,club.tactics);
+    let fits = marketMemo.fits.get(club.id);
+    if (!fits) marketMemo.fits.set(club.id, fits = new Map());
+    if (!fits.has(p)) fits.set(p, tacticalValue(p,detail(p).position,club.tactics));
+    return fits.get(p);
+  }
   function recruitmentScore(s, p, club, squad, salary, loan = false) {
-    const capacity=clubMarketCapacity(s,club);
+    const maxWage=wageCap(s,club);
     if(under23Side(club)&&p.age>23)return null;
     const reserve=reserveParent(s,club);
     if(reserve&&p.age>23&&(squad.filter(q=>q.age>23&&!q.loan).length>=4||squad.length>=20))return null;
     if(reserve&&p.age<=21&&squad.filter(q=>q.age<=21&&!q.loan).length>=12)return null;
-    if (squad.length >= (loan && s.leagues[club.league].tier >= 3 && squad.filter(q=>q.loan).length < 2 ? 27 : 25) || salary > capacity.wage || squad.reduce((n,q)=>n+wage(q),0)+salary>capacity.wage*25) return null;
+    if (squad.length >= (loan && s.leagues[club.league].tier >= 3 && squad.filter(q=>q.loan).length < 2 ? 27 : 25) || salary > maxWage || squad.reduce((n,q)=>n+wage(q),0)+salary>maxWage*25) return null;
     const tier = s.leagues[club.league].tier, rating = ovr(p);
     if (rating < 66 - (tier - 1) * 8 || p.injury > 8) return null;
     const position=detail(p).position;
-    const fit = q => tacticalValue(q,position,club.tactics);
+    // p and every peer share `position`, so their own-position fit is the fit at `position`.
+    const fit = q => clubFit(club,q);
     const peers = squad.filter(q => detail(q).position === position).sort((a,b) => fit(b)-fit(a));
     const currentSlots = SLOTS[club.tactics.formation].filter(pos => pos === position).length;
     // AM/DM signings may justify a formation change; reject weak speculative purchases.
@@ -2483,9 +2520,11 @@
       if(s?.players?.some(p=>p.leagueStats!==undefined&&(!p.leagueStats||!Object.keys(emptyLeagueStats()).every(k=>Number.isInteger(p.leagueStats[k])&&p.leagueStats[k]>=0))))return false;
       if (s?.pending?.minute !== undefined && (!Number.isInteger(s.pending.minute) || s.pending.minute<0 || s.pending.minute>90 || s.pending.half.events.some(e=>e.minute>s.pending.minute))) return false;
       if (s?.players?.some(p => (p.position !== undefined && !Object.hasOwn(POSITIONS,p.position)) || (p.foot !== undefined && !['left','right','both'].includes(p.foot)) || (p.ambition !== undefined && (!Number.isFinite(p.ambition)||p.ambition<0||p.ambition>100)) || (p.attributes !== undefined && !Object.keys(DETAILS).every(k=>Number.isFinite(p.attributes?.[k])&&p.attributes[k]>=1&&p.attributes[k]<=MAX_OVR)))) return false;
-      if (!s || s.version !== 3 || s.calendarVersion!==undefined&&s.calendarVersion!==2 || !Number.isFinite(s.budget) || !Number.isInteger(s.seed) || !Number.isInteger(s.season) || !Number.isInteger(s.week) || s.week < 0 || !Number.isInteger(s.totalWeeks) || s.week > s.totalWeeks || s.totalWeeks !== schedule(s.clubs, s.leagues,s.calendarVersion===2).length || !((s.clubs?.length>=BASE_CLUBS&&s.clubs.length<=CLUBS.length+4&&s.leagues?.length===LEAGUES.length)||(s.clubs?.length===LEGACY_CLUBS&&s.leagues?.length===LEGACY_LEAGUES)) || !Number.isFinite(s.confidence) || !Number.isFinite(s.target)) return false;
+      let expectedFixtures;
+      const fixturePlan = () => expectedFixtures ||= schedule(s.clubs, s.leagues, s.calendarVersion===2);
+      if (!s || s.version !== 3 || s.calendarVersion!==undefined&&s.calendarVersion!==2 || !Number.isFinite(s.budget) || !Number.isInteger(s.seed) || !Number.isInteger(s.season) || !Number.isInteger(s.week) || s.week < 0 || !Number.isInteger(s.totalWeeks) || s.week > s.totalWeeks || s.totalWeeks !== fixturePlan().length || !((s.clubs?.length>=BASE_CLUBS&&s.clubs.length<=CLUBS.length+4&&s.leagues?.length===LEAGUES.length)||(s.clubs?.length===LEGACY_CLUBS&&s.leagues?.length===LEGACY_LEAGUES)) || !Number.isFinite(s.confidence) || !Number.isFinite(s.target)) return false;
       if (!s.cupPlan || typeof s.cupPlan.rotation !== 'boolean' || !['same', 'balanced', 'defensive', 'attacking'].includes(s.cupPlan.approach)) return false;
-      if (!['players', 'news', 'incoming', 'watch', 'results', 'transfers', 'fixtures', 'scouting', 'academy', 'ledger', 'roles', 'competitions', 'cupResults', 'honors', 'promotionNews'].every(k => Array.isArray(s[k])) || (s.transferList !== undefined && !Array.isArray(s.transferList)) || JSON.stringify(s.fixtures) !== JSON.stringify(schedule(s.clubs, s.leagues,s.calendarVersion===2)) || s.roles.length !== 11 || !s.roles.every(r => ['attack', 'balanced', 'defend'].includes(r)) || !['attacking', 'balanced', 'defending', 'technique', 'fitness', 'rest'].includes(s.training) || ![0, 1, 2].includes(s.intensity)) return false;
+      if (!['players', 'news', 'incoming', 'watch', 'results', 'transfers', 'fixtures', 'scouting', 'academy', 'ledger', 'roles', 'competitions', 'cupResults', 'honors', 'promotionNews'].every(k => Array.isArray(s[k])) || (s.transferList !== undefined && !Array.isArray(s.transferList)) || JSON.stringify(s.fixtures) !== JSON.stringify(fixturePlan()) || s.roles.length !== 11 || !s.roles.every(r => ['attack', 'balanced', 'defend'].includes(r)) || !['attacking', 'balanced', 'defending', 'technique', 'fitness', 'rest'].includes(s.training) || ![0, 1, 2].includes(s.intensity)) return false;
       if (!['coach', 'scout', 'medic'].every(k => Number.isInteger(s.staff?.[k]) && s.staff[k] >= 1 && s.staff[k] <= 5) || !['training', 'youth'].every(k => Number.isInteger(s.facilities?.[k]) && s.facilities[k] >= 1 && s.facilities[k] <= upgradeLimit('facilities', k))) return false;
       if (['recovery', 'stadium'].some(k => s.facilities[k] !== undefined && (!Number.isInteger(s.facilities[k]) || s.facilities[k] < 0 || s.facilities[k] > 5)) || [...s.players, ...s.academy].some(p => p.cupMinutes !== undefined && (!Number.isInteger(p.cupMinutes) || p.cupMinutes < 0))) return false;
       if([...s.players,...s.academy].some(p=>p.youthMinutes!==undefined&&(!Number.isInteger(p.youthMinutes)||p.youthMinutes<0)))return false;
@@ -2521,7 +2560,10 @@
       if(s.competitions.some(c=>c.formatVersion!==undefined&&c.formatVersion!==2||c.formatVersion===2&&(!['lower-cup','lower-continental'].includes(c.kind)||!Array.isArray(c.groupRounds)||c.groupRounds.length!==6||c.groupRounds.some(round=>!Array.isArray(round)||round.some(pair=>!Array.isArray(pair)||pair.length!==2||!pair.every(validClubId)))||!Array.isArray(c.qualifierSlots)||c.qualifierSlots.length!==c.groups.length||c.qualifierSlots.some((n,i)=>!Number.isInteger(n)||n<1||n>c.groups[i].length)||!Number.isInteger(Math.log2(c.qualifierSlots.reduce((n,x)=>n+x,0)))||c.weeks.length!==6+Math.log2(c.qualifierSlots.reduce((n,x)=>n+x,0)))))return false;
       if (![50,99].includes(s.competitions.length) || !s.competitions.every(c => /^[a-z0-9-]+$/.test(c.id) && typeof c.name === 'string' && ['europe', 'domestic', 'asia', 'world', 'league-cup', 'lower-cup', 'lower-continental'].includes(c.kind) && ['groups', 'knockout', 'complete', 'inactive'].includes(c.phase) && Array.isArray(c.participants) && c.participants.every(validClubId) && Array.isArray(c.next) && c.next.every(p => Array.isArray(p) && p.length === 2 && p.every(id => id === null || validClubId(id))) && Array.isArray(c.weeks) && c.weeks.every(Number.isInteger) && Number.isInteger(c.round) && c.round >= 0 && (c.winner === null || validClubId(c.winner)) && Array.isArray(c.results) && c.results.every(validMatch) && Array.isArray(c.groups) && c.groups.every(g => Array.isArray(g) && g.every(r => validClubId(r.id) && ['pts', 'gf', 'ga', 'played'].every(k => Number.isFinite(r[k])))) && (!['europe', 'asia', 'world', 'lower-continental'].includes(c.kind) || c.phase === 'inactive' || (Array.isArray(c.groupRounds) && c.groupRounds.length === 6 && c.groupRounds.every(r => Array.isArray(r) && r.every(pair => pair.length === 2 && pair.every(validClubId))))))) return false;
       if (!s.honors.every(h => validClubId(h.winner) && typeof h.competition === 'string' && Number.isInteger(h.season)) || !s.promotionNews.every(n => validClubId(n.club) && typeof n.from === 'string' && typeof n.to === 'string')) return false;
-      return s.clubs.every((c, i) => c.id === i && Number.isInteger(c.league) && c.league >= 0 && c.league < LEAGUES.length && typeof c.name === 'string' && typeof c.short === 'string' && /^#[a-f0-9]{6}$/i.test(c.color) && typeof c.stadium === 'string' && FORMATIONS[c.tactics?.formation] && ['mentality', 'line'].every(k => [-1, 0, 1].includes(c.tactics[k])) && ['press', 'tempo', 'width', 'passing', 'focus'].every(k => [0, 1, 2].includes(c.tactics[k])) && Array.isArray(c.lineup) && c.lineup.length === 11 && new Set(c.lineup).size === 11 && c.lineup.every(id => player(s, id)?.club === c.id) && Array.isArray(c.form) && c.form.every(x => ['W', 'D', 'L'].includes(x)) && ['pts', 'gf', 'ga', 'played', 'wins', 'draws', 'losses'].every(k => Number.isFinite(c[k])) && roster(s, i).length >= 11);
+      // One pass over players instead of a roster scan per club.
+      const rosterSizes = new Uint32Array(s.clubs.length);
+      for (const p of s.players) if (Number.isInteger(p.club) && p.club >= 0 && p.club < rosterSizes.length) rosterSizes[p.club]++;
+      return s.clubs.every((c, i) => c.id === i && Number.isInteger(c.league) && c.league >= 0 && c.league < LEAGUES.length && typeof c.name === 'string' && typeof c.short === 'string' && /^#[a-f0-9]{6}$/i.test(c.color) && typeof c.stadium === 'string' && FORMATIONS[c.tactics?.formation] && ['mentality', 'line'].every(k => [-1, 0, 1].includes(c.tactics[k])) && ['press', 'tempo', 'width', 'passing', 'focus'].every(k => [0, 1, 2].includes(c.tactics[k])) && Array.isArray(c.lineup) && c.lineup.length === 11 && new Set(c.lineup).size === 11 && c.lineup.every(id => player(s, id)?.club === c.id) && Array.isArray(c.form) && c.form.every(x => ['W', 'D', 'L'].includes(x)) && ['pts', 'gf', 'ga', 'played', 'wins', 'draws', 'losses'].every(k => Number.isFinite(c[k])) && rosterSizes[i] >= 11);
     } catch { return false; }
   }
   function importSave(s) {
