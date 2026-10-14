@@ -64,7 +64,8 @@ async function runBatch(restOnly = false) {
       render(); $('#batch-progress').textContent=`${restOnly?'휴식 일정 처리 중':`${completed}/${count}경기 완료`} · 컵 ${cups}경기 · ${weeks}주 진행`;
       $('#batch-results').innerHTML=results.map(r=>`<p>${r}</p>`).join('');
       if (!await save()) { failed=true; break; }
-      await new Promise(resolve=>setTimeout(resolve,120));
+      // Hidden pages throttle timers (up to a minute per tick); a message yield keeps the batch going and still lets the stop button through.
+      await new Promise(resolve=>{ if(!document.hidden) return setTimeout(resolve,120); const channel=new MessageChannel(); channel.port1.onmessage=()=>resolve(); channel.port2.postMessage(null); });
     }
   } catch (err) { failed=true; toast('자동 진행 오류: ' + (err.stack || err.message)); }
   finally {

@@ -12,7 +12,8 @@ function createWindow() {
     width: 1440, height: 900, minWidth: 900, minHeight: 620,
     autoHideMenuBar: true,
     icon: path.join(app.getAppPath(), 'icons', 'icon.ico'),
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
+    // Keep timers running while minimized so batch match simulation does not stall.
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => {
