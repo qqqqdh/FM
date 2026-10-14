@@ -1,0 +1,38 @@
+{
+  "name": "touchline",
+  "version": "0.1.0",
+  "private": true,
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "desktop": "electron .",
+    "dist:win": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "44.7.0",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "io.touchline.game",
+    "productName": "TOUCHLINE",
+    "files": [
+      "index.html",
+      "style.css",
+      "world.js",
+      "engine.js",
+      "manager.js",
+      "app.js",
+      "sw.js",
+      "manifest.webmanifest",
+      "icons/**",
+      "desktop/main.cjs",
+      "package.json"
+    ],
+    "directories": { "output": "dist" },
+    "win": { "target": "nsis", "icon": "icons/icon.ico" },
+    "nsis": {
+      "artifactName": "TOUCHLINE-Setup-${version}.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

@@ -34,13 +34,13 @@ function instructionModal(slot) {
 }
 
 let batchRunning=false, batchStop=false;
-function remainingLeagueGames() { return state.fixtures.slice(state.week).filter(round => round.some(pair => pair.includes(0))).length; }
+function remainingLeagueGames() { return G.remainingLeagueGames(state); }
 function batchDialog() {
   if (state.pending || batchRunning) return;
   const remaining=remainingLeagueGames();
   if (!remaining) { previewMatch(); return; }
   const max=Math.min(20,remaining);
-  modal(`<span class="eyebrow">ASSISTANT MANAGER</span><h2>연속 경기 진행</h2><label class="field-label" for="batch-count">진행할 리그 경기 수 (1~${max} · 시즌 잔여 ${remaining}경기)</label><input id="batch-count" type="number" min="1" max="${max}" value="${Math.min(3,max)}"><p>매 경기 체력·기량·세부 포지션을 고려해 선발을 자동 선정합니다. 컵 대회도 자동 로테이션으로 진행됩니다. 휴식 주간은 건너뛰며 시즌 종료 시 멈춥니다.</p><p class="muted">도착한 이적 제안은 주간 진행 중 만료될 수 있습니다. 매주 저장하며 중지 버튼으로 다음 주 진행을 멈출 수 있습니다.</p><button class="primary" data-manager="batch-start">자동 진행 시작</button>`);
+  modal(`<span class="eyebrow">ASSISTANT MANAGER</span><h2>연속 경기 진행</h2><label class="field-label" for="batch-count">진행할 리그 경기 수 (1~${max} · 시즌 잔여 ${remaining}경기)</label><input id="batch-count" type="number" min="1" max="${max}" value="${Math.min(3,max)}"><p>매 경기 체력·기량·세부 포지션을 고려해 선발을 자동 선정하고, 경기 중 체력·점수 상황에 따라 교체합니다. 컵 대회도 자동 로테이션으로 진행됩니다. 휴식 주간은 건너뛰며 시즌 종료 시 멈춥니다.</p><p class="muted">도착한 이적 제안은 주간 진행 중 만료될 수 있습니다. 매주 저장하며 중지 버튼으로 다음 주 진행을 멈출 수 있습니다.</p><button class="primary" data-manager="batch-start">자동 진행 시작</button>`);
 }
 async function runBatch(restOnly = false) {
   if (batchRunning || state.pending) return;
@@ -52,8 +52,8 @@ async function runBatch(restOnly = false) {
   const results=[];
   try {
     while (!batchStop && completed<count && state.week<state.totalWeeks && (!restOnly || !G.nextFixture(state))) {
-      const cupStart=state.cupResults.length, m=G.autoWeek(state); if (!m) break;
-      weeks++;
+      const cupStart=state.cupResults.length, weekStart=state.week, m=G.autoWeek(state); if (!m) break;
+      weeks+=state.week-weekStart;
       const ownCups=state.cupResults.slice(cupStart).filter(m=>m.h===0 || m.a===0);
       cups+=ownCups.length;
       if (!m.rest) completed++;
@@ -66,7 +66,7 @@ async function runBatch(restOnly = false) {
       if (!await save()) { failed=true; break; }
       await new Promise(resolve=>setTimeout(resolve,120));
     }
-  } catch { failed=true; toast('자동 진행을 중단했습니다. 현재 커리어를 확인해 주세요.'); }
+  } catch (err) { failed=true; toast('자동 진행 오류: ' + (err.stack || err.message)); }
   finally {
     batchRunning=false;
     const ended=state.week>=state.totalWeeks, leagueEnded=!remainingLeagueGames();
