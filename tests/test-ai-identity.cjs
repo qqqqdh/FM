@@ -13,7 +13,9 @@ const buyer = s.clubs[before[0].club];
 buyer.scouting.push({player:p.id,remaining:1});
 assert.deepEqual(G.getTransferOffers(s,p.id), before, 'unfinished reports must reveal nothing');
 buyer.scouting[0].remaining = 0;
-assert(G.getTransferOffers(s,p.id)[0].score > before[0].score, 'completed reports may affect bids');
+// A completed report reveals the potential: the club bids higher, or drops out once the price passes its budget.
+const scouted = G.getTransferOffers(s,p.id).find(o => o.club === buyer.id);
+assert(!scouted || scouted.cash > before[0].cash && scouted.score > before[0].score, 'completed reports may affect bids');
 
 const base = {...p,position:'CB',atk:80,def:80,tech:80,pace:80,fitness:100,attributes:Object.fromEntries(Object.keys(G.DETAILS).map(k=>[k,70]))};
 const passer = {...base,id:-1,attributes:{...base.attributes,passing:100,vision:100}};

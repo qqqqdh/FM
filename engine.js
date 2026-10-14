@@ -37,7 +37,11 @@
   const ovr = p => Math.round(p.pos === 'GK' ? p.def * .7 + p.tech * .2 + p.pace * .1 : p.pos === 'DF' ? p.def * .55 + p.pace * .2 + p.tech * .25 : p.pos === 'MF' ? p.tech * .55 + p.def * .2 + p.atk * .25 : p.atk * .6 + p.pace * .25 + p.tech * .15);
   const seniorMinutes = p => (p.leagueStats?.minutes ?? (p.appearances || 0) * 60) + (p.cupMinutes || 0) + (p.history || []).reduce((n, h) => n + (h.minutes ?? (h.appearances || 0) * 60), 0);
   const prospectFactor = p => p.youthProduct ? .25 + .75 * Math.min(1, seniorMinutes(p) / 2700) : 1;
-  const value = p => Math.max(1, Math.round(Math.max(0, ovr(p) - 45) ** 2 / 27 * (p.age < 24 ? 1.22 : p.age > 30 ? .75 : 1) * prospectFactor(p) * (1 + Math.max(0, ovr(p) - 65) ** 2 / 80)));
+  // Under 24, price in growth room: 2.2% per point of headroom, so the typical prospect (ten points) keeps the old flat
+  // 1.22x and bigger ceilings cost more, up to 1.7x. The owning club knows the true potential; a bidding club passes
+  // what it knows (scouted or estimated).
+  const ageFactor = (p, potential) => p.age < 24 ? Math.min(1.7, 1 + Math.max(0, (potential ?? ovr(p)) - ovr(p)) * .022) : p.age > 30 ? .75 : 1;
+  const value = (p, potential = p.potential) => Math.max(1, Math.round(Math.max(0, ovr(p) - 45) ** 2 / 27 * ageFactor(p, potential) * prospectFactor(p) * (1 + Math.max(0, ovr(p) - 65) ** 2 / 80)));
   const estimatedPotential = p => Math.min(MAX_OVR, ovr(p) + Math.max(0, 24 - p.age) * 2);
   const knownPotential = (p, club) => (p.loan?.owner ?? p.club) === club.id || club.scouting?.some(r => r.player === p.id && r.remaining === 0) ? p.potential : estimatedPotential(p);
   const marketWage = p => round(.1 + Math.max(0, ovr(p) - 60) ** 2 * .0009 + Math.max(0, ovr(p) - 90) ** 2 * .001);
@@ -793,13 +797,13 @@
   function getTransferOffers(s, id) {
     const p = player(s, id);
     if (!p || p.club !== 0 || p.loan) return [];
-    const val = value(p);
     const offers = [], squads = clubRosters(s);
     const seedBase = (s.season * 1000 + s.week * 50 + p.id) >>> 0;
     for (const club of s.clubs.slice(1)) {
       const cid=club.id;
         const factor = 0.9 + ((seedBase + cid * 31) % 35) / 100;
-        const offerCash = Math.max(1, Math.round(val * factor));
+        // Bidders value youth on what they have scouted, not on the hidden potential.
+        const offerCash = Math.max(1, Math.round(value(p, knownPotential(p, club)) * factor));
         const terms=transferTerms(s,p,club,offerCash,squads[cid]);
         if(!terms.ok)continue;
         offers.push({
@@ -1259,13 +1263,16 @@
         }
       }
       if (!deal) continue;
-      const {p,seller,outgoing,fee,terms} = deal;
-      if (s.week < s.totalWeeks && p.age <= 23 && fee >= 100 && !club.scouting.some(r => r.player === p.id) && terms.budget >= fee + .5) {
+      const {p,seller,outgoing,terms} = deal;
+      if (s.week < s.totalWeeks && p.age <= 23 && deal.fee >= 100 && !club.scouting.some(r => r.player === p.id) && terms.budget >= deal.fee + .5) {
         spendTransferBudget(s,buyer,.5);
         if (club.scouting.length >= 4) club.scouting.shift();
         club.scouting.push({player:p.id,remaining:2});
         continue;
       }
+      // The clubs haggle: the agreed fee rises with how badly and how comfortably the buyer wants him (0.9~1.2x the formula).
+      const capacity = clubMarketCapacity(s,club), urgency = clamp(terms.score / 10, 0, 1), comfort = Math.min(1, capacity.budget / (capacity.baseBudget + 50) / 5);
+      const fee = Math.min(terms.budget, Math.max(1, Math.round(deal.fee * (.9 + urgency * .1 + comfort * .05 + rng(s) * .05))));
       traded.add(p.id); buyers.add(buyer);
       if (outgoing) movePlayer(s,outgoing,-1);
       spendTransferBudget(s,buyer,fee); receiveTransferIncome(s,seller,fee);
@@ -1309,11 +1316,14 @@
       const parent = reserveParent(s,reserve);
       const squad = squads[reserve.id], pool = byFlag.get(s.leagues[reserve.league].flag) || [];
       if (squad.length >= 25 || squad.filter(p => p.age <= 21).length >= 12 || !pool.length || rng(s) >= .5) continue;
+      // A B side spends at most 8% of its first team's base budget on one signing (at least 5).
+      const spendCap = Math.max(5, Math.round(clubMarketCapacity(s,parent).baseBudget * .08));
       let best;
       for (let i = 0; i < 48; i++) {
         const p = pool[Math.floor(rng(s)*pool.length)], seller = p.club;
         if (seller > 0 && (!canRelease(s,p.id,squads[seller]) || parent.id === seller)) continue;
         const fee = seller === -1 ? Math.max(1,Math.round(value(p)*.2)) : Math.max(1,Math.round(value(p)*(p.contract <= s.season+1 ? .6 : p.transferListed ? .8 : 1)*retentionMultiplier(s,p)));
+        if (fee > spendCap) continue;
         const compensation = seller === -1 ? trainingCompensation(s,p,reserve.id) : null;
         const terms = transferTerms(s,p,reserve,fee+(compensation?.fee||0),squad);
         if (!terms.ok) continue;
@@ -1416,7 +1426,9 @@
       const capacity=clubMarketCapacity(s,club);
       const assets=Math.max(0,capacity.carryover+capacity.income-capacity.spent);
       const debt=Math.min(0,capacity.baseBudget+capacity.carryover+capacity.income-capacity.spent);
-      club.marketSpending={season:s.season+1,amount:0,income:0,carryover:round(assets+debt),wages:0};
+      // Idle reserves above three seasons' base budget (at least 60) lose a quarter of the excess to running costs.
+      const carried=assets+debt, excess=Math.max(0,carried-Math.max(60,capacity.baseBudget*3));
+      club.marketSpending={season:s.season+1,amount:0,income:0,carryover:round(carried-excess*.25),wages:0};
     }
   }
   function chargeAIOperatingCosts(s) {
@@ -1462,6 +1474,9 @@
     const from=p.loan?.owner??p.club, source=from>=0?s.leagues[s.clubs[from].league].tier:3;
     const productive=(p.history||[]).filter(h=>h.season>=s.season-3&&h.season<s.season&&(h.goals||0)+(h.assists||0)>=10).length>=2;
     if(ovr(p)>capacity.rating || (p.age<=30&&productive&&ovr(p)>=80&&s.leagues[club.league].tier>source))return {ok:false,message:'선수가 현재 기량·최근 시즌 활약에 비해 리그 수준이 낮아 이적을 거절했습니다.'};
+    // Good, ambitious players refuse to step down a division; past 30 they accept it more readily.
+    const drop=s.leagues[club.league].tier-source;
+    if(drop>0&&ovr(p)>=72+(100-detail(p).ambition)/5+(p.age>=31?6:0)-(drop-1)*3)return {ok:false,message:'선수가 야망에 비해 리그 수준이 낮다며 하위 리그 이적을 거절했습니다.'};
     const score=recruitmentScore(s,p,club,squad.filter(q=>q!==p),salary);
     if(score===null)return {ok:false,message:`${club.name}이 주급 한도·포지션 수요·등록 인원을 검토한 뒤 영입을 거절했습니다.`};
     const position=detail(p).position, peers=squad.filter(q=>q!==p&&detail(q).position===position).sort((a,b)=>ovr(b)-ovr(a));

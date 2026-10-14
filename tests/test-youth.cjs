@@ -24,7 +24,8 @@ const overageU23=s.players.filter(p=>p.club>0&&u23(s.clubs[p.club])&&p.age>23).l
 G.upgradeSave(s);
 assert.equal(squadSnapshot(), own, 'preserve our squad apart from retirement requests');
 assert.equal(s.budget, budget);
-const fresh = s.players.filter(p => !ids.has(p.id));
+// The AI intake joins club academies; prospects good enough step straight into the senior squad.
+const fresh = [...s.players, ...s.aiAcademy].filter(p => !ids.has(p.id));
 const reserves = s.clubs.slice(1).filter(c => G.reserveName(c.name));
 const regularFresh=fresh.filter(p=>!u23(s.clubs[p.joinedClub]));
 assert.equal(regularFresh.length, s.clubs.slice(1).filter(c => !G.reserveName(c.name) && s.leagues[c.league].tier !== 4).length * 2);
@@ -42,10 +43,10 @@ assert(!G.deal(s, retired.id, 0).ok);
 assert(!G.scout(s, retired.id).ok);
 const broken = JSON.parse(snapshot); broken.retiredPlayers[0].id = broken.players[0].id;
 assert(!G.validSave(broken), 'retired IDs cannot collide');
-const previousMax = Math.max(...s.players.map(p => p.id), ...s.academy.map(p => p.id), ...s.retiredPlayers.map(p => p.id));
+const previousMax = Math.max(...s.players.map(p => p.id), ...s.academy.map(p => p.id), ...s.aiAcademy.map(p => p.id), ...s.retiredPlayers.map(p => p.id));
 s.week = s.totalWeeks;
 assert(G.nextSeason(s));
-assert(s.players.filter(p => p.id > previousMax && p.club > 0).length >= s.clubs.slice(1).filter(c => !G.reserveName(c.name) && s.leagues[c.league].tier !== 4).length * 2, 'annual AI intake');
+assert([...s.players.filter(p => p.club > 0), ...s.aiAcademy].filter(p => p.id > previousMax).length >= s.clubs.slice(1).filter(c => !G.reserveName(c.name) && s.leagues[c.league].tier !== 4).length * 2, 'annual AI intake');
 assert(s.clubs.filter(u23).every(c=>G.roster(s,c.id).every(p=>p.age<=23)),'U23 clubs cannot keep overage players');
 assert(G.validSave(JSON.parse(JSON.stringify(s))), 'next season save remains valid');
 const parentGame=G.newGame(42,G.CLUBS.findIndex(c=>c[0]==='전북 현대'));
