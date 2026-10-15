@@ -34,7 +34,11 @@ async function rules() {
   inflated.academy.forEach(p=>Object.assign(p,{atk:99,def:99,tech:99,pace:99}));
   assert.equal(G.commercialBonus(inflated),25.86,'uncalled academy players do not generate commercial income');
   const lowerElite=copy(elite);lowerElite.leagues[0].tier=2;
-  assert.equal(G.commercialBonus(lowerElite),0);assert.equal(G.weeklyIncome(lowerElite),3.5);
+  // Below tier 1, income follows the league's average wage bill, so one club tripling its own wages barely moves it.
+  assert.equal(G.commercialBonus(lowerElite),0);
+  const lowerIncome=G.weeklyIncome(lowerElite), richer=copy(lowerElite);
+  G.roster(richer).forEach(p=>{p.salary*=3;});
+  assert(lowerIncome>=1&&Math.abs(G.weeklyIncome(richer)-lowerIncome)<lowerIncome*.05,'own wages cannot inflate lower-tier income');
   // Renew every player at the new wage scale, pay every bonus, and budget four summer weeks.
   // Also stress-test a successful team demanding 30% more than the normal quoted salary.
   for(const multiplier of [1,1.3]) {
@@ -89,7 +93,7 @@ async function rules() {
   const lower=G.newGame(51,G.CLUBS.findIndex(c=>G.LEAGUES[c[4]].tier===2));
   lower.confidence=100;assert.equal(G.boardGrant(lower),125);
   const third=copy(lower);third.leagues[0].tier=3;assert.equal(G.boardGrant(third),56);
-  assert.equal(G.weeklyIncome(lower),3.5);assert.equal(G.weeklyIncome(lower,true),6.5);
+  assert(G.weeklyIncome(lower)>=1);assert.equal(G.homeGate(lower),1.5);assert.equal(G.weeklyIncome(lower,true),Math.round((G.weeklyIncome(lower)+1.5)*100)/100);
   lower.clubs[0].pts=999;lower.week=lower.totalWeeks;assert(G.nextSeason(lower));
   assert.equal(lower.leagues[0].tier,1);
   assert.equal(lower.ledger.find(l=>l.label==='새 시즌 구단 지원금').amount,500,'grant uses promoted division');

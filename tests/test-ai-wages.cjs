@@ -75,7 +75,8 @@ assert.equal(graduate.contract,saved.season+2);
 assert(graduate.salary>.08&&graduate.salary<G.marketWage(graduate),'an AI renewal raises the wage while loyalty discounts the market rate');
 assert.equal(round(ai.marketSpending.amount-noRenewal.clubs[ai.id].marketSpending.amount),round(graduate.salary*10),'AI renewal pays the same two-year signing bonus as the user');
 assert.equal(underContract.salary,.08,'a signed wage is not changed before the contract expires');
-assert(saved.budget>20000&&ai.marketSpending.carryover>10000,'uncapped reserves stay with the clubs');
+// Migrated reserves stay with the club; idle cash above two base budgets then loses half of the excess each season.
+assert(saved.budget>20000&&ai.marketSpending.carryover>5000,'uncapped reserves stay with the clubs');
 assert(!('userReserveFunds' in saved)&&!('reserveFunds' in ai));
 assert(G.validSave(saved));
 
