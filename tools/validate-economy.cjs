@@ -21,7 +21,8 @@ function checkpoint(s){
   const json=JSON.stringify(s),loaded=originalImport(JSON.parse(json));
   assert(loaded&&G.validSave(loaded),'save import failed');
   assert.equal(loaded.seed,s.seed,'import changes the random state');
-  for(const key of ['players','academy','aiAcademy','retiredPlayers'])assert(JSON.stringify(loaded[key])===JSON.stringify(s[key]),`import changes ${key}`);
+  for(const key of ['players','academy','aiAcademy','retiredPlayers','directors','directorChanges','directorSeasons'])assert(JSON.stringify(loaded[key])===JSON.stringify(s[key]),`import changes ${key}`);
+  if(s.directorVersion===1){const report=require('./director-report.cjs')(s);fs.writeFileSync(base+'.directors.json',JSON.stringify(report,null,2));summary.directorTargetsPassed=report.passed;}
   summary.roundTrips++;
   summary.snapshots.push({season:s.season,players:s.players.length,allPlayers:people.length});
   fs.writeFileSync(base+'.checkpoint.json.gz.tmp',zlib.gzipSync(json));
@@ -47,5 +48,5 @@ try{
   const report=JSON.parse(fs.readFileSync(base+'.economy.json','utf8'));
   summary.economyTargetsPassed=report.checks.every(c=>c.ok!==false);
   console.log(`PASS data: ${summary.weeks} weeks, ${summary.intraWeekChecks} intra-week checks, ${summary.transitions} transitions, ${summary.roundTrips} save round-trips; economy targets ${summary.economyTargetsPassed?'PASS':'FAIL'}`);
-  if(!summary.economyTargetsPassed)process.exitCode=2;
+  if(!summary.economyTargetsPassed||summary.directorTargetsPassed===false)process.exitCode=2;
 }catch(error){summary.dataIntegrity='failed';summary.error=error.stack;throw error;}finally{saveSummary();}

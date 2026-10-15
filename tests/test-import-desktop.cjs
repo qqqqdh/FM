@@ -26,6 +26,16 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(),'touchline-import-'));
     await page.waitForFunction(({season,club})=>state?.season===season&&state.clubs[0].name===club&&saveStatus==='자동 저장됨',{season:expected.season,club:expected.clubs[0].name},{timeout:120000});
     const old424=expected.clubs.find(c=>c.tactics.formation==='4-2-4');
     if(old424) assert.equal(await page.evaluate(name=>state.clubs.find(c=>c.name===name)?.tactics.formation,old424.name),'4-2-4');
+    await page.evaluate(()=>clubRoster(1));
+    const person=await page.evaluate(()=>G.directorOf(state,state.clubs[1]));
+    const summary=page.locator('.director-summary');
+    assert((await summary.textContent()).includes(person.name));
+    assert((await summary.textContent()).includes(person.football));
+    assert((await summary.textContent()).includes(await page.evaluate(()=>G.INVESTMENT_STYLES[G.directorOf(state,state.clubs[1]).investment].label)));
+    await summary.locator('summary').click();assert(await summary.locator('table').isVisible());
+    await page.screenshot({path:path.join(root,'dist','reports','director-0.3.0-desktop.png')});
+    await page.evaluate(()=>clubRoster(0));assert.equal(await page.locator('.director-summary').count(),0,'the user club has no director panel');
+    await page.evaluate(()=>closeModal());
     await page.locator('[data-page="tactics"]').first().click();
     assert.equal(await page.locator('.formation-options button').count(),8);
     assert.equal(await page.locator('.formation-options').evaluate(el=>getComputedStyle(el).display),'grid');
@@ -35,7 +45,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(),'touchline-import-'));
     }
     await page.evaluate(()=>saveQueue);
     await page.waitForFunction(()=>saveStatus==='자동 저장됨',null,{timeout:120000});
-    const read=()=>({season:state.season,club:state.clubs[0].name,weeks:state.totalWeeks,cups:state.competitions.length,players:state.players.length,status:saveStatus,formation:state.clubs[0].tactics.formation});
+    const read=()=>({season:state.season,club:state.clubs[0].name,weeks:state.totalWeeks,cups:state.competitions.length,players:state.players.length,status:saveStatus,formation:state.clubs[0].tactics.formation,directors:state.directors.length,directorChanges:state.directorChanges.length,directorSeasons:state.directorSeasons.length,firstDirector:G.directorOf(state,state.clubs[1])});
     const actual=await page.evaluate(read);
     await app.close();
     app=await electron.launch(options);
@@ -45,7 +55,10 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(),'touchline-import-'));
     await reloaded.waitForFunction(({season,club})=>state?.season===season&&state.clubs[0].name===club&&saveStatus==='자동 저장됨',{season:actual.season,club:actual.club},{timeout:120000});
     assert.deepEqual(await reloaded.evaluate(read),actual,'large imported save survives application restart');
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({...actual,relaunch:'passed',appVersion:await app.evaluate(({app})=>app.getVersion())}));
+    const result={...actual,relaunch:'passed',appVersion:await app.evaluate(({app})=>app.getVersion())};
+    assert.equal(result.appVersion,require('../package.json').version);
+    fs.writeFileSync(path.join(root,'dist','reports',`director-${result.appVersion}-desktop.json`),JSON.stringify(result,null,2));
+    console.log(JSON.stringify(result));
   } finally {
     if(app){await app.evaluate(({BrowserWindow})=>{for(const w of BrowserWindow.getAllWindows())w.destroy();}).catch(()=>{});await app.close().catch(()=>{});}
     const resolved=path.resolve(profile);

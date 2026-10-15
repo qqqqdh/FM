@@ -40,6 +40,7 @@ assert(G.importSave(structuredClone(s)));
 const corrupt=structuredClone(s);
 for(const sales of [-1,NaN,Infinity]){corrupt.clubs[seller.id].marketSpending.sales=sales;assert(!G.validSave(corrupt),'invalid sale receipts cannot shield working cash');}
 const market=G.newGame(42);
+for(const d of market.directors){d.investment='balanced';d.ability=65;}
 const source=market.clubs.find(c=>c.id&&market.leagues[c.league].flag==='EN'&&market.leagues[c.league].tier===2&&!G.reserveName(c.name));
 const star=G.roster(market,source.id).find(p=>p.pos==='FW'&&G.canRelease(market,p.id));
 Object.assign(star,{age:26,position:'ST',potential:110,transferListed:true,contract:market.season+3});
@@ -57,12 +58,13 @@ for(let target=40;target<=110;target++){
   if(rating>=85)assert.equal(price,Math.round((rating-45)**2/27*(1+(rating-65)**2/80)),'elite valuation is preserved');
 }
 setRating(G,priced,75);const medium=G.value(priced);
-setRating(G,priced,79);assert(G.value(priced)/medium<=1.6,'four midrange OVR points do not almost double the market price');
+setRating(G,priced,79);assert(G.value(priced)/medium<=1.3,'the full midrange price curve limits composition-driven swings');
+setRating(G,priced,80);assert.equal(G.value(priced),100,'the midrange joins the elite segment at the intended total price');
 const promotion=G.newGame(42),newcomer=promotion.clubs.find(c=>c.id&&promotion.leagues[c.league].flag==='EN'&&promotion.leagues[c.league].tier===2);
 const previousLeague=newcomer.league;
 assert.equal(G.clubMarketCapacity(promotion,newcomer).baseBudget,225);
 newcomer.league=promotion.clubs[0].league;
-assert.equal(G.clubMarketCapacity(promotion,newcomer).baseBudget,1530,'promotion raises support while preserving the smaller original club scale');
+assert.equal(G.clubMarketCapacity(promotion,newcomer).baseBudget,1440,'promotion raises support while preserving the smaller original club scale');
 assert(G.clubMarketCapacity(promotion,newcomer).baseBudget<G.clubMarketCapacity(promotion,promotion.clubs[0]).baseBudget);
 newcomer.league=previousLeague;assert(G.validSave(promotion));
 console.log('PASS: scale-based cash, bounded exemptions, debt, 22-player squads, lower-tier limits, upward elite recruitment and save import.');

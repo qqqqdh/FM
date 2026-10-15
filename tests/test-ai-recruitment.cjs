@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict'), G = require('../engine.js');
 const s = G.newGame(42);
+for(const d of s.directors){d.investment='balanced';d.ability=65;}
 const buyer = s.clubs.find(c => c.id > 0 && s.leagues[c.league].flag === 'EN' && s.leagues[c.league].tier === 1);
 const next = n => (Math.imul(n,1664525)+1013904223) >>> 0;
 const seller = s.clubs.find(c=>c.name==='뉴캐슬');

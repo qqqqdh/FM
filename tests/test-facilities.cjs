@@ -37,6 +37,7 @@ for (const c of s.clubs.slice(1)) {
 }
 assert(improved > 0);
 const stadiumAI=G.newGame(43), fourth=stadiumAI.clubs.find(c=>c.id>0&&stadiumAI.leagues[c.league].tier===4);
+G.directorOf(stadiumAI,fourth).investment='balanced';
 fourth.marketSpending={season:stadiumAI.season,amount:0,income:0,carryover:100};
 const initialStadium=G.clubFacilities(stadiumAI,fourth.id).stadium;
 G.manageAIFacilities(stadiumAI);

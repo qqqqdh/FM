@@ -57,6 +57,7 @@ assert(G.validSave(copy(s)));
 // Swap credit is not cash income, including a zero-cash swap.
 const trade = G.newGame(42); trade.budget = 10000;
 const other = trade.clubs[1], swap = G.roster(trade).find(p => p.pos === 'MF' && G.canRelease(trade,p.id));
+G.directorOf(trade,other).investment='balanced';
 swap.salary = 100;
 const bought = G.roster(trade,other.id).filter(p => G.canRelease(trade,p.id)).sort((a,b)=>G.value(a)-G.value(b))[0];
 const paid = Math.max(0,G.askingPrice(trade,bought.id)-Math.floor(G.value(swap)*.85));
