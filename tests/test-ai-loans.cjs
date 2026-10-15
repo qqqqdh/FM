@@ -42,8 +42,9 @@ assert.equal(returned.loan,null);
 assert.equal(returned.club,first.from);
 assert(s.loanDecisions.some(d => d.decision === 'rejected' && d.reason === 'insufficient_minutes' && d.loanMinutes === 0));
 assert(s.news.some(n => n.title === '임대 출전 약속 미달' && n.text.includes(returned.name)));
-assert.equal(seller.marketSpending.carryover,withoutPenalty.clubs[first.from].marketSpending.carryover+penalty,'AI lender receives the missed-minutes penalty');
-assert.equal(buyer.marketSpending.carryover,withoutPenalty.clubs[first.to].marketSpending.carryover-penalty,'AI borrower pays the missed-minutes penalty');
+const beforeIdle=(game,cid)=>game.clubs[cid].marketSpending.carryover+(game.economyLog.find(e=>e.club===cid&&e.season===game.season-1&&e.reason==='idle_cash')?.operating||0);
+assert.equal(Math.round((beforeIdle(s,first.from)-beforeIdle(withoutPenalty,first.from))*100)/100,penalty,'AI lender receives the penalty before normal idle-cash expenses');
+assert.equal(Math.round((beforeIdle(withoutPenalty,first.to)-beforeIdle(s,first.to))*100)/100,penalty,'AI borrower pays the penalty before normal idle-cash expenses');
 
 const optionGame = G.newGame(42);
 G.playWeek(optionGame);

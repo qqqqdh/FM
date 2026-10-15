@@ -70,6 +70,9 @@ setRating(G,underContract,95);
 assert.equal(G.wage(graduate),.08,'an active AI contract keeps its agreed wage');
 ai.facilitySeason=saved.season+1;
 const noRenewal=structuredClone(saved);
+const priorCash=G.clubMarketCapacity(saved,ai).baseBudget+ai.marketSpending.carryover+ai.marketSpending.income-ai.marketSpending.amount;
+const protectedCash=G.clubMarketCapacity(saved,ai).baseBudget*(ai.objective==='promotion'?.75:.5);
+const expectedCarry=round(priorCash-Math.max(0,priorCash-protectedCash)*.9);
 noRenewal.players.find(p=>p.id===graduate.id).contract=saved.season+2;
 noRenewal.week=noRenewal.totalWeeks;
 assert(G.nextSeason(noRenewal));
@@ -79,8 +82,7 @@ assert.equal(graduate.contract,saved.season+2);
 assert(graduate.salary>.08&&graduate.salary<G.marketWage(graduate),'an AI renewal raises the wage while loyalty discounts the market rate');
 assert.equal(round(ai.marketSpending.amount-noRenewal.clubs[ai.id].marketSpending.amount),round(graduate.salary*10),'AI renewal pays the same two-year signing bonus as the user');
 assert.equal(underContract.salary,.08,'a signed wage is not changed before the contract expires');
-// Migrated reserves stay with the club; idle cash above two base budgets then loses half of the excess each season.
-assert(saved.budget>20000&&ai.marketSpending.carryover>5000,'uncapped reserves stay with the clubs');
+assert(saved.budget>20000&&ai.marketSpending.carryover===expectedCarry,'migration preserves cash before the normal scale-based annual operating charge');
 assert(!('userReserveFunds' in saved)&&!('reserveFunds' in ai));
 assert(G.validSave(saved));
 
@@ -90,4 +92,4 @@ debt.week=debt.totalWeeks;
 assert(G.nextSeason(debt));
 assert.equal(poor.marketSpending.carryover,-20,'unpaid overspend remains a debt next season');
 assert(G.validSave(debt));
-console.log('PASS: AI weekly and summer wages, market-rate renewals with loyalty, loan shares, reserve refunds, uncapped carryover and debt');
+console.log('PASS: AI weekly and summer wages, market-rate renewals with loyalty, loan shares, reserve refunds, operating charges and debt');

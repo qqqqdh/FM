@@ -31,13 +31,15 @@ spent.season++;
 assert.equal(G.clubMarketCapacity(spent,spentClub).income,0,'annual accounts reset together');
 assert.equal(G.clubMarketCapacity(spent,spentClub).spent,0);
 
-// Actual AI receipts and prior cash roll over; unused annual allocations do not.
+// All unspent cash rolls over after the recorded annual idle-cash operating charge.
 const rollover = G.newGame(42), rolloverClub = rollover.clubs[1];
 rolloverClub.marketSpending={season:rollover.season,amount:50,income:100,carryover:20};
+const available=G.clubMarketCapacity(rollover,rolloverClub),protectedCash=available.baseBudget*(rolloverClub.objective==='promotion'?.75:.5);
+const expectedCarry=Math.round((available.budget-Math.max(0,available.budget-protectedCash)*.9)*100)/100;
 rollover.week = rollover.totalWeeks;
 assert(G.nextSeason(rollover));
 assert.equal(rolloverClub.marketSpending.season, rollover.season);
-assert.equal(rolloverClub.marketSpending.carryover,70);
+assert.equal(rolloverClub.marketSpending.carryover,expectedCarry);
 const nextSeasonAccount = G.clubMarketCapacity(rollover,rolloverClub);
 assert.equal(nextSeasonAccount.budget, nextSeasonAccount.baseBudget + nextSeasonAccount.carryover + nextSeasonAccount.income - nextSeasonAccount.spent);
 assert(G.validSave(copy(rollover)));

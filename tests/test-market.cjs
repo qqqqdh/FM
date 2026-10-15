@@ -98,7 +98,15 @@ s.week=s.totalWeeks;s.summerWeek=0;
 const summerYouth=s.academy.find(p=>G.loanOffers(s,p.id).length);const summerAge=summerYouth.age;
 assert(G.loanOut(s,summerYouth.id,G.loanOffers(s,summerYouth.id)[0].club).ok);
 const until=summerYouth.loan.until;assert.equal(until,s.season+2);
-for(let i=0;i<4;i++){const cash=s.budget;assert(G.advanceSummerWeek(s).ok);assert(s.budget<cash);assert.equal(s.week,s.totalWeeks);}
+for(let i=0;i<4;i++){
+  const cash=s.budget,previousEntries=new Set(s.ledger);
+  assert(G.advanceSummerWeek(s).ok);
+  const wages=s.ledger.find(e=>e.label===`여름 시장 ${i+1}주차 주급`&&e.season===s.season);
+  assert.equal(wages.amount,-Math.round((G.weeklyWages(s)+G.facilityUpkeep(s))*100)/100);
+  const change=s.ledger.filter(e=>!previousEntries.has(e)).reduce((n,e)=>n+e.amount,0);
+  assert.equal(s.budget,Math.round((cash+change)*100)/100,'summer wages and any option receipts reconcile with the ledger');
+  assert.equal(s.week,s.totalWeeks);
+}
 assert(!G.advanceSummerWeek(s).ok);assert(!G.windowOpen(s));check(s);
 G.nextSeason(s);assert.equal(s.summerWeek,0);assert(summerYouth.loan);assert.equal(summerYouth.age,summerAge+1);check(s);
 summerYouth.age=22;s.week=s.totalWeeks;G.nextSeason(s);

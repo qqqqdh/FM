@@ -10,9 +10,12 @@ if (!file || !fs.existsSync(file)) throw new Error('Usage: node tests/test-impor
 const root = path.join(__dirname,'..'), expected = JSON.parse(fs.readFileSync(file,'utf8'));
 const profile = fs.mkdtempSync(path.join(os.tmpdir(),'touchline-import-'));
 (async () => {
-  const app = await electron.launch({executablePath:process.env.TOUCHLINE_EXE || path.join(root,'dist','portable','TOUCHLINE.exe'),env:{...process.env,TOUCHLINE_TEST_USER_DATA:profile}});
+  const options={executablePath:process.env.TOUCHLINE_EXE || path.join(root,'dist','win-unpacked','TOUCHLINE.exe'),env:{...process.env,TOUCHLINE_TEST_USER_DATA:profile}};
+  let app;
+  const errors=[];
   try {
-    const page = await app.firstWindow(), errors=[];
+    app=await electron.launch(options);
+    const page = await app.firstWindow();
     page.on('pageerror',e=>errors.push(e.message));
     page.on('crash',()=>errors.push('renderer crashed'));
     await page.locator('[data-start-career]').first().click();
@@ -30,8 +33,23 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(),'touchline-import-'));
       await page.locator(`.formation-options [data-value="${formation}"]`).click();
       assert.equal(await page.evaluate(()=>state.clubs[0].tactics.formation),formation);
     }
-    const actual=await page.evaluate(()=>({season:state.season,club:state.clubs[0].name,weeks:state.totalWeeks,cups:state.competitions.length,status:saveStatus,formation:state.clubs[0].tactics.formation}));
+    await page.evaluate(()=>saveQueue);
+    await page.waitForFunction(()=>saveStatus==='자동 저장됨',null,{timeout:120000});
+    const read=()=>({season:state.season,club:state.clubs[0].name,weeks:state.totalWeeks,cups:state.competitions.length,players:state.players.length,status:saveStatus,formation:state.clubs[0].tactics.formation});
+    const actual=await page.evaluate(read);
+    await app.close();
+    app=await electron.launch(options);
+    const reloaded=await app.firstWindow();
+    reloaded.on('pageerror',e=>errors.push(e.message));
+    reloaded.on('crash',()=>errors.push('renderer crashed'));
+    await reloaded.waitForFunction(({season,club})=>state?.season===season&&state.clubs[0].name===club&&saveStatus==='자동 저장됨',{season:actual.season,club:actual.club},{timeout:120000});
+    assert.deepEqual(await reloaded.evaluate(read),actual,'large imported save survives application restart');
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify(actual));
-  } finally { await app.close(); }
+    console.log(JSON.stringify({...actual,relaunch:'passed',appVersion:await app.evaluate(({app})=>app.getVersion())}));
+  } finally {
+    if(app){await app.evaluate(({BrowserWindow})=>{for(const w of BrowserWindow.getAllWindows())w.destroy();}).catch(()=>{});await app.close().catch(()=>{});}
+    const resolved=path.resolve(profile);
+    assert(resolved.startsWith(path.resolve(os.tmpdir())+path.sep)&&path.basename(resolved).startsWith('touchline-import-'));
+    fs.rmSync(resolved,{recursive:true,force:true});
+  }
 })().catch(e=>{console.error(e);process.exitCode=1;});

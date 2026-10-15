@@ -45,7 +45,14 @@
   // 1.22x and bigger ceilings cost more, up to 1.7x. The owning club knows the true potential; a bidding club passes
   // what it knows (scouted or estimated).
   const ageFactor = (p, potential) => p.age < 24 ? Math.min(1.7, 1 + Math.max(0, (potential ?? ovr(p)) - ovr(p)) * .022) : p.age > 30 ? .75 : 1;
-  const value = (p, potential = p.potential) => Math.max(1, Math.round(Math.max(0, ovr(p) - 45) ** 2 / 27 * ageFactor(p, potential) * prospectFactor(p) * (1 + Math.max(0, ovr(p) - 65) ** 2 / 80)));
+  // Moderate players use a gentler price curve, joined smoothly to the existing elite premium at OVR 85.
+  const abilityPremium = rating => {
+    const q=Math.max(0,rating-65),x=q-15;
+    return q<=15?1+q/8:q<20?2.875+.125*x+.225*x*x-.025*x*x*x:1+q*q/80;
+  };
+  const value = (p, potential = p.potential) => Math.max(1, Math.round(Math.max(0, ovr(p) - 45) ** 2 / 27 * ageFactor(p, potential) * prospectFactor(p) * abilityPremium(ovr(p))));
+  // A gradual contract discount avoids two-year AI renewals swinging the whole market between cheap and full-price seasons.
+  const contractPriceFactor = (s,p) => p.transferListed ? .9 : 1 - .1 / Math.max(1,p.contract-s.season);
   const estimatedPotential = p => Math.min(MAX_OVR, ovr(p) + Math.max(0, 24 - p.age) * 2);
   const knownPotential = (p, club) => (p.loan?.owner ?? p.club) === club.id || club.scouting?.some(r => r.player === p.id && r.remaining === 0) ? p.potential : estimatedPotential(p);
   const marketWage = p => round(.1 + Math.max(0, ovr(p) - 60) ** 2 * .0009 + Math.max(0, ovr(p) - 90) ** 2 * .001);
@@ -1296,6 +1303,7 @@
     const weights = squads ? s.clubs.map(c => { if (!c.id) return 0; const cap = clubMarketCapacity(s,c); return (1 + Math.min(4, cap.budget / (cap.baseBudget + 50))) * goal(c).buy; }) : [];
     const totalWeight = weights.reduce((n, w) => n + w, 0), byFlag = new Map();
     if (squads) for (const c of s.clubs.slice(1)) { const flag = s.leagues[c.league].flag; if (!byFlag.has(flag)) byFlag.set(flag, []); byFlag.get(flag).push(c.id); }
+    const eliteSources = squads ? [...new Set(s.players.filter(p => p.club > 0 && !p.loan && s.leagues[s.clubs[p.club].league].tier > 1 && ovr(p) >= 85).map(p => p.club))] : [];
     const pickBuyer = () => { let r = rng(s) * totalWeight; for (let id = 1; id < weights.length; id++) { r -= weights[id]; if (r < 0) return id; } return weights.length - 1; };
     if (squads) for (let i = 0; i < Math.ceil(s.clubs.length / 8); i++) {
       const buyer = pickBuyer(), squad = squads[buyer];
@@ -1303,7 +1311,7 @@
       let deal = null;
       const club = s.clubs[buyer], tier = s.leagues[club.league].tier;
       const local = byFlag.get(s.leagues[club.league].flag).filter(id => id !== buyer && s.leagues[s.clubs[id].league].tier >= tier);
-      const sellers = [...new Set([...club.scouting.filter(r => r.remaining === 0).map(r => player(s,r.player)?.club).filter(id => id > 0), ...Array.from({length:local.length ? 4 : 0}, () => local[Math.floor(rng(s) * local.length)]), ...Array.from({length:2}, () => 1 + Math.floor(rng(s) * (s.clubs.length - 1)))])];
+      const sellers = [...new Set([...club.scouting.filter(r => r.remaining === 0).map(r => player(s,r.player)?.club).filter(id => id > 0), ...Array.from({length:tier === 1 && eliteSources.length ? 4 : 0}, () => eliteSources[Math.floor(rng(s) * eliteSources.length)]), ...Array.from({length:local.length ? 4 : 0}, () => local[Math.floor(rng(s) * local.length)]), ...Array.from({length:2}, () => 1 + Math.floor(rng(s) * (s.clubs.length - 1)))])];
       // Nothing moves until this buyer's best deal is chosen, so peer floors and core players hold for the whole scan.
       const fit = q => clubFit(club,q);
       const floors = new Map(), cores = new Map();
@@ -1315,9 +1323,9 @@
         if (buyer === seller) continue;
         const sellerSquad = squads[seller];
         for (const p of sellerSquad) {
-          if (traded.has(p.id) || p.age > 32 || !canRelease(s,p.id,sellerSquad) || fit(p) <= floor(p.pos) + 2) continue;
+          if (traded.has(p.id) || p.age > (ovr(p) >= 85 ? 34 : 32) || !canRelease(s,p.id,sellerSquad) || fit(p) <= floor(p.pos) + 2) continue;
           const outgoing = squad.length >= 25 ? squad.filter(q => q.pos === p.pos && fit(q) + 2 < fit(p) && canRelease(s,q.id,squad)).sort((a,b) => fit(a)-fit(b))[0] : null;
-          const fee = Math.max(1,Math.round(value(p) * (p.contract <= s.season+1 ? .6 : p.transferListed ? .8 : 1) * retentionMultiplier(s,p,cores) * goal(s.clubs[seller]).sell));
+          const fee = Math.max(1,Math.round(value(p) * contractPriceFactor(s,p) * retentionMultiplier(s,p,cores) * goal(s.clubs[seller]).sell));
           const terms = transferTerms(s,p,s.clubs[buyer],fee,squad.filter(q => q !== outgoing));
           if (!terms.ok) continue;
           const score = terms.score + (p.age <= 27 ? 3 : 0) - fee / Math.max(1,terms.budget) * 4;
@@ -1332,13 +1340,13 @@
         club.scouting.push({player:p.id,remaining:2});
         continue;
       }
-      // The clubs haggle: the agreed fee rises with how badly and how comfortably the buyer wants him (0.9~1.2x the formula).
+      // Negotiation stays close to valuation; rival interest adds a modest premium rather than amplifying contract cycles.
       const capacity = clubMarketCapacity(s,club), urgency = clamp(terms.score / 10, 0, 1), comfort = Math.min(1, capacity.budget / (capacity.baseBudget + 50) / 5);
-      // Rival interest: each sampled same-country club at the buyer's level or above that would also sign him adds 8%.
+      // Each sampled same-country rival that would also sign him adds 2%, capped at four rivals.
       const rivals = byFlag.get(s.leagues[club.league].flag).filter(id => id !== buyer && id !== seller && s.leagues[s.clubs[id].league].tier <= tier);
       let interest = 0;
       for (let k = 0; k < 8 && rivals.length && interest < 4; k++) { const id = rivals[Math.floor(rng(s) * rivals.length)]; if (recruitmentScore(s,p,s.clubs[id],squads[id],terms.salary) !== null) interest++; }
-      const fee = Math.min(terms.budget, Math.max(1, Math.round(deal.fee * (.9 + urgency * .1 + comfort * .05 + goal(club).haggle + rng(s) * .05) * (1 + interest * .08))));
+      const fee = Math.min(terms.budget, Math.max(1, Math.round(deal.fee * (.96 + urgency * .03 + comfort * .02 + goal(club).haggle * .2 + rng(s) * .03) * (1 + interest * .02))));
       traded.add(p.id); buyers.add(buyer);
       if (outgoing) movePlayer(s,outgoing,-1);
       spendTransferBudget(s,buyer,fee); receiveTransferIncome(s,seller,fee,true);
@@ -1388,7 +1396,7 @@
       for (let i = 0; i < 48; i++) {
         const p = pool[Math.floor(rng(s)*pool.length)], seller = p.club;
         if (seller > 0 && (!canRelease(s,p.id,squads[seller]) || parent.id === seller)) continue;
-        const fee = seller === -1 ? Math.max(1,Math.round(value(p)*.2)) : Math.max(1,Math.round(value(p)*(p.contract <= s.season+1 ? .6 : p.transferListed ? .8 : 1)*retentionMultiplier(s,p)));
+        const fee = seller === -1 ? Math.max(1,Math.round(value(p)*.2)) : Math.max(1,Math.round(value(p)*contractPriceFactor(s,p)*retentionMultiplier(s,p)));
         if (fee > spendCap) continue;
         const compensation = seller === -1 ? trainingCompensation(s,p,reserve.id) : null;
         const terms = transferTerms(s,p,reserve,fee+(compensation?.fee||0),squad);
@@ -1455,13 +1463,14 @@
     // Annual game-balance grant plus actual transfer receipts, less recruitment and facility spending.
     const scale=['EN','ES','DE','IT','FR','SA'].includes(league.flag)?1:['PT','NL','BR'].includes(league.flag)?.65:['KR','JP','CN','AE','QA'].includes(league.flag)?.35:.15;
     const origin=LEAGUES[club.origin], rank=Math.max(0,origin.teams.indexOf(club.name));
-    const size=1-.5*rank/Math.max(1,origin.teams.length-1);
+    const size=(1-.5*rank/Math.max(1,origin.teams.length-1))*.85**Math.max(0,origin.tier-tier);
     const total=Math.round(1800*scale*size/tier**3);
     const account = club.marketSpending?.season === s.season ? club.marketSpending : null;
     const carryover = account?.carryover || 0, income = account?.income || 0, spent = account?.amount || 0;
     const budget = round(Math.max(0,total+carryover+income-spent)), baseWage = Math.max(.18,2.2*Math.sqrt(scale)*size/tier**1.4);
     // Spare cash lifts the wage ceiling (up to 2.5x the league norm), so saved-up clubs can afford better players.
-    return {budget,baseBudget:total,carryover,income,spent,wages:account?.wages||0,wage:round(baseWage+Math.min(baseWage*1.5,budget/1500)),rating:MAX_OVR-(tier-1)*10-(scale<.3?16:scale<.6?7:scale<.9?3:0)};
+    const rating = Math.min(MAX_OVR-(tier-1)*10-(scale<.3?16:scale<.6?7:scale<.9?3:0), tier === 1 ? MAX_OVR : 104-tier*10+(club.objective === 'promotion' ? 4 : 0));
+    return {budget,baseBudget:total,carryover,income,spent,wages:account?.wages||0,wage:round(baseWage+Math.min(baseWage*1.5,budget/1500)),rating};
   }
   function spendTransferBudget(s, cid, amount) {
     const club=s.clubs[cid];
@@ -1492,13 +1501,13 @@
   function carryAIMarketBudgets(s) {
     for (const club of s.clubs.slice(1)) {
       const capacity=clubMarketCapacity(s,club);
-      const assets=Math.max(0,capacity.carryover+capacity.income-capacity.spent);
-      const debt=Math.min(0,capacity.baseBudget+capacity.carryover+capacity.income-capacity.spent);
-      // Idle reserves above two seasons' base budget (at least 40) lose half of the excess to running costs. This season's
-      // player sales are shielded for reinvestment next season, and clubs chasing promotion keep everything.
+      // Keep a scale-appropriate working reserve; oversized idle balances fund operations, including promotion contenders.
       const sales=club.marketSpending?.season===s.season?club.marketSpending.sales||0:0;
-      const carried=assets+debt, excess=club.objective==='promotion'?0:Math.max(0,carried-Math.max(40,capacity.baseBudget*2)-sales);
-      club.marketSpending={season:s.season+1,amount:0,income:0,carryover:round(carried-excess*.5),wages:0};
+      const carried=capacity.baseBudget+capacity.carryover+capacity.income-capacity.spent;
+      const protectedCash=capacity.baseBudget*(club.objective==='promotion'?.75:.5)+Math.min(sales,capacity.baseBudget*.5);
+      const operating=round(Math.max(0,carried-protectedCash)*.9);
+      if(operating>0){s.economyLog ||= [];s.economyLog.push({club:club.id,season:s.season,baseBudget:capacity.baseBudget,carryover:carried,operating,squadCost:0,reason:'idle_cash'});}
+      club.marketSpending={season:s.season+1,amount:0,income:0,carryover:round(carried-operating),wages:0};
     }
   }
   function chargeAIOperatingCosts(s) {
@@ -1509,7 +1518,7 @@
       if(s.leagues[club.league].tier!==1)continue;
       const capacity=clubMarketCapacity(s,club), f=clubFacilities(s,club.id);
       const squadCost=round(Math.max(0,Math.min(size[club.id],65)-50)+Math.max(0,size[club.id]-65)*3);
-      const operating=round(capacity.baseBudget*.08+(f.training+f.youth+f.recovery+f.stadium)*2+squadCost);
+      const operating=round(capacity.baseBudget*.04+f.training+f.youth+f.recovery+f.stadium+squadCost);
       const charged=round(Math.min(operating,capacity.budget));
       if(charged)spendTransferBudget(s,club.id,charged);
       s.economyLog.push({club:club.id,season:s.season,baseBudget:capacity.baseBudget,carryover:capacity.carryover,operating:charged,squadCost});
@@ -1517,7 +1526,7 @@
     if(s.leagues[s.clubs[0].league].tier===1){
       const capacity=clubMarketCapacity(s,s.clubs[0]),f=s.facilities,total=size[0]+s.academy.length;
       const squadCost=round(Math.max(0,Math.min(total,65)-50)+Math.max(0,total-65)*3);
-      const operating=round(capacity.baseBudget*.08+(f.training+f.youth+(f.recovery||0)+(f.stadium||0))*2+squadCost);
+      const operating=round(capacity.baseBudget*.04+f.training+f.youth+(f.recovery||0)+(f.stadium||0)+squadCost);
       transact(s,-operating,'1부 구단 운영비');
       s.economyLog.push({club:0,season:s.season,baseBudget:capacity.baseBudget,carryover:0,operating,squadCost});
     }
@@ -1562,14 +1571,14 @@
     return fits.get(p);
   }
   function recruitmentScore(s, p, club, squad, salary, loan = false) {
-    const maxWage=clubMarketCapacity(s,club).wage;
+    const capacity=clubMarketCapacity(s,club),maxWage=capacity.wage;
     if(under23Side(club)&&p.age>23)return null;
     const reserve=reserveParent(s,club);
     if(reserve&&p.age>23&&(squad.filter(q=>q.age>23&&!q.loan).length>=4||squad.length>=20))return null;
     if(reserve&&p.age<=21&&squad.filter(q=>q.age<=21&&!q.loan).length>=12)return null;
     if (squad.length >= (loan && s.leagues[club.league].tier >= 3 && squad.filter(q=>q.loan).length < 2 ? 27 : 25) || salary > maxWage || squad.reduce((n,q)=>n+wage(q),0)+salary>maxWage*25) return null;
     const tier = s.leagues[club.league].tier, rating = ovr(p);
-    if (rating < 66 - (tier - 1) * 8 || p.injury > 8) return null;
+    if (rating < 66 - (tier - 1) * 8 || rating > capacity.rating || p.injury > 8) return null;
     const position=detail(p).position;
     // p and every peer share `position`, so their own-position fit is the fit at `position`.
     const fit = q => clubFit(club,q);
@@ -2446,7 +2455,7 @@
     if (s.worldYouthSeason === s.season || s.pending) return;
     const squads = clubRosters(s), retired = new Set(), intake = new Set(), promoted = [], released = [];
     let id = nextPlayerId(s) - 1;
-    // Over 25 players: release whoever offers least next season (prospects count half their headroom), not the oldest.
+    // Over 22 players: release whoever offers least next season (prospects count half their headroom), not the oldest.
     const outlook = p => p.age <= 23 ? (ovr(p) + p.potential) / 2 : ovr(p) - Math.max(0, p.age - 30) * 2;
     s.aiAcademy ||= [];
     const academies = new Map();
@@ -2462,7 +2471,7 @@
       // Up to three prospects step up each season when there is room or they beat the weakest senior at their position.
       for (const p of academy.filter(p => p.age >= 17).sort((a,b) => outlook(b)-outlook(a) || a.id-b.id).slice(0, 3)) {
         const weakest = squad.filter(q => !q.loan && q.pos === p.pos).sort((a,b) => outlook(a)-outlook(b))[0];
-        if (squad.length >= 25 && (!weakest || outlook(p) <= outlook(weakest))) continue;
+        if (squad.length >= 22 && (!weakest || outlook(p) <= outlook(weakest))) continue;
         p.club = c.id; delete p.academyClub; p.contract = Math.max(p.contract, s.season + 3); p.history ||= []; p.transferListed = false;
         promoted.push(p); squad.push(p); intake.add(p);
       }
@@ -2472,15 +2481,15 @@
         if (squad.length <= 22 || squad.filter(q => q.pos === p.pos).length <= (p.pos === 'GK' ? 2 : 4)) continue;
         retired.add(p.id); squad.splice(squad.indexOf(p), 1);
       }
-      while (squad.length > 25) {
+      while (squad.length > 22) {
         const p = squad.filter(p => !p.loan && !intake.has(p) && squad.filter(q => q.pos === p.pos).length > (p.pos === 'GK' ? 2 : 4)).sort((a,b) => outlook(a)-outlook(b) || b.age-a.age)[0];
         if (!p) break;
         movePlayer(s, p, -1); squad.splice(squad.indexOf(p), 1);
       }
     }
     leaveAIAcademy(s, promoted, released);
-    // Free agents nobody signs drop out of the professional game: after a year from 31, after two years otherwise.
-    s.players.forEach(p => { if (p.club === -1 && !p.loan && (p.age >= 35 || marketTick(s) - (p.freeSince ?? marketTick(s)) >= (p.age >= 31 ? 52 : 104))) retired.add(p.id); });
+    // Unplaced players leave the professional pool after a year; younger proven players retain a second transfer season.
+    s.players.forEach(p => { if (p.club === -1 && !p.loan && (p.age >= 35 || marketTick(s) - (p.freeSince ?? marketTick(s)) >= (p.age < 31 && ovr(p) >= 75 ? 104 : 52))) retired.add(p.id); });
     retirePlayers(s, retired);
     s.worldYouthSeason = s.season;
     fixLineups(s);
@@ -2759,7 +2768,7 @@
       const yl=s.youthLeague;
       if(yl!==undefined&&(!yl||!Number.isInteger(yl.season)||yl.season>s.season||!Number.isInteger(yl.startWeek)||yl.startWeek<0||yl.startWeek>100||!Number.isInteger(yl.round)||yl.round<0||yl.round>14||!Array.isArray(yl.clubs)||yl.clubs.length!==8||yl.clubs[0]!==0||new Set(yl.clubs).size!==8||!yl.clubs.every(id=>Number.isInteger(id)&&id>=0&&id<s.clubs.length)||!Array.isArray(yl.table)||yl.table.length!==8||!yl.table.every(t=>yl.clubs.includes(t.club)&&['played','wins','draws','losses','gf','ga','pts'].every(k=>Number.isInteger(t[k])&&t[k]>=0))||!Array.isArray(yl.results)||yl.results.length!==yl.round*4||!yl.results.every(m=>Number.isInteger(m.week)&&yl.clubs.includes(m.h)&&yl.clubs.includes(m.a)&&Number.isInteger(m.hg)&&m.hg>=0&&Number.isInteger(m.ag)&&m.ag>=0)))return false;
       if (s.clubs.some(c => c.lastSeason !== undefined && (!c.lastSeason || !['season', 'rank', 'played', 'pts', 'ga'].every(k => Number.isInteger(c.lastSeason[k]) && c.lastSeason[k] >= 0)||c.lastSeason.league!==undefined&&(!Number.isInteger(c.lastSeason.league)||c.lastSeason.league<0||c.lastSeason.league>=s.leagues.length)))) return false;
-      if (s.clubs.some(c=>c.marketSpending!==undefined&&(!c.marketSpending||!Number.isInteger(c.marketSpending.season)||c.marketSpending.season<0||!Number.isFinite(c.marketSpending.amount)||c.marketSpending.amount<0||c.marketSpending.income!==undefined&&(!Number.isFinite(c.marketSpending.income)||c.marketSpending.income<0)||c.marketSpending.carryover!==undefined&&!Number.isFinite(c.marketSpending.carryover)||c.marketSpending.wages!==undefined&&(!Number.isFinite(c.marketSpending.wages)||c.marketSpending.wages<0))))return false;
+      if (s.clubs.some(c=>c.marketSpending!==undefined&&(!c.marketSpending||!Number.isInteger(c.marketSpending.season)||c.marketSpending.season<0||!Number.isFinite(c.marketSpending.amount)||c.marketSpending.amount<0||c.marketSpending.income!==undefined&&(!Number.isFinite(c.marketSpending.income)||c.marketSpending.income<0)||c.marketSpending.carryover!==undefined&&!Number.isFinite(c.marketSpending.carryover)||c.marketSpending.wages!==undefined&&(!Number.isFinite(c.marketSpending.wages)||c.marketSpending.wages<0)||c.marketSpending.sales!==undefined&&(!Number.isFinite(c.marketSpending.sales)||c.marketSpending.sales<0))))return false;
       if(s.clubs.some(c=>c.reserveFunds!==undefined&&(!Number.isFinite(c.reserveFunds)||c.reserveFunds<0)))return false;
       if (s.clubs.some(c => c.scouting !== undefined && (!Array.isArray(c.scouting) || c.scouting.length > 4 || c.scouting.some(r => !Number.isInteger(r.player) || !Number.isInteger(r.remaining) || r.remaining < 0 || r.remaining > 2)))) return false;
       if (s.clubs.some(c => c.style !== undefined && !Object.hasOwn(AI_STYLES,c.style))) return false;

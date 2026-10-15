@@ -67,7 +67,7 @@ const checks = [
   ['player population change', `${first.players} -> ${last.players} (${((last.players / first.players - 1) * 100).toFixed(1)}%)`, Math.abs(last.players / first.players - 1) <= .03, '+-3%'],
   ['clubs up two or more tiers since start', `${risers}`, null, 'info (comebacks)'],
   ['youth products in AI starting XIs', `${first.youthStarters}% -> ${last.youthStarters}%`, null, 'info'],
-  ['promoted clubs still up 3 seasons later', survival.length ? `${(survival.filter(Boolean).length / survival.length * 100).toFixed(0)}% of ${survival.length}` : 'n/a (needs 4+ seasons)', survival.length ? (r => r >= .4 && r <= .6)(survival.filter(Boolean).length / survival.length) : null, '40~60%'],
+  ['promoted clubs still up 3 seasons later', survival.length ? `${(survival.filter(Boolean).length / survival.length * 100).toFixed(2)}% of ${survival.length}` : 'n/a (needs 4+ seasons)', survival.length ? (r => r >= .4 && r <= .6)(survival.filter(Boolean).length / survival.length) : null, '40~60%'],
 ];
 console.log('\nindicator'.padEnd(46), 'value'.padEnd(36), 'target'.padEnd(18), 'status');
 for (const [name, value, ok, target] of checks) console.log(name.padEnd(45), String(value).padEnd(36), target.padEnd(18), ok === null ? '-' : ok ? 'OK' : 'OFF');
