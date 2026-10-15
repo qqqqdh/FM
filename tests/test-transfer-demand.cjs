@@ -1,10 +1,11 @@
 'use strict';
-const assert=require('node:assert/strict'),fs=require('node:fs'),G=require('../engine.js');
+const assert=require('node:assert/strict'),fs=require('node:fs'),G=require('../engine.js'),{setRating}=require('./rating-helper.cjs');
 const copy=s=>JSON.parse(JSON.stringify(s));
 function setup(){
   const s=G.newGame(92,G.CLUBS.findIndex(c=>c[1]==='KR07'&&G.LEAGUES[c[4]].tier===1));
   const p=G.roster(s).find(p=>p.pos==='FW'&&G.canRelease(s,p.id));
-  Object.assign(p,{atk:92,def:92,tech:92,pace:92,age:26,salary:.22,position:'RW',contract:s.season+1,history:[1,2,3].map(y=>({season:s.season-y,goals:14,assists:4}))});
+  Object.assign(p,{age:26,salary:.22,position:'RW',contract:s.season+1,history:[1,2,3].map(y=>({season:s.season-y,goals:14,assists:4}))});
+  setRating(G,p,92);
   return {s,p};
 }
 function rules(){
@@ -17,7 +18,7 @@ function rules(){
   for(const offer of offers){assert.notEqual(offer.club,poor.id);assert(offer.cash<=G.clubMarketCapacity(s,s.clubs[offer.club]).budget);assert(offer.salary>=G.marketWage(p));assert(offer.reason.includes('RW'));}
   // A club with better players already covering the position has no reason to buy him.
   const crowded=copy(s),buyer=offers[0].club,peers=G.roster(crowded,buyer).filter(q=>q.pos==='FW').slice(0,2);
-  peers.forEach(q=>Object.assign(q,{position:'RW',atk:95,def:95,tech:95,pace:95}));
+  peers.forEach(q=>{q.position='RW';setRating(G,q,95);});
   assert(!G.sellPlayer(crowded,p.id,buyer,offers[0].cash).ok);
   const wrongSystem=copy(s);wrongSystem.clubs[buyer].tactics.formation='5-3-2';
   assert(!G.sellPlayer(wrongSystem,p.id,buyer,offers[0].cash).ok,'formation without RW does not buy a specialist RW');

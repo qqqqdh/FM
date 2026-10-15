@@ -31,6 +31,8 @@ const { chromium } = require('playwright');
     assert(await tab.locator('#modal.player-profile-modal').isVisible());
     assert(await tab.locator('#modal [data-profile-stat="apps"]').isVisible());
     assert(await tab.locator('#modal .detail-stats').isVisible());
+    assert.equal(await tab.locator('#modal .detail-stats > div').count(),15);
+    assert(await tab.locator('#modal .detail-stats').getByText('킥',{exact:true}).isVisible());
     await tab.locator('#modal [data-action="close"]').click();
     assert.equal(await tab.locator('#modal').evaluate(dialog => dialog.open), false);
 

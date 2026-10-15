@@ -15,7 +15,9 @@ function rated(p, age, rating) {
 }
 const veterans = ['GK','DF','MF','FW'].map(pos => rated(G.roster(s).find(p => p.pos === pos),34,95));
 const young = rated(G.roster(s).find(p => p.pos==='DF' && !veterans.includes(p)),20,82);
+const youngStart = {ovr:G.ovr(young),attributes:{...young.attributes}};
 const old = veterans.find(p => p.pos==='DF');
+const keeperStart = G.ovr(veterans[0]), defenderStart = G.ovr(old);
 young.position = old.position;
 const ai = rated(G.roster(s,1).find(p => p.pos==='DF'),34,95);
 const injured = G.roster(s).find(p => !veterans.includes(p) && p!==young);
@@ -39,8 +41,8 @@ for(let year=0;year<4;year++) {
     assert.equal(old.attributes.reflexes,89);
     assert.equal(old.attributes.passing,93,'technical skills decline slower');
     core.forEach(k=>assert.equal(old[k],ai[k],'same aging for user and AI'));
-    assert.equal(G.ovr(young),83,'young player still grows');
-    assert(G.ovr(veterans[0])>G.ovr(old),'GK decline starts later');
+    assert(G.ovr(young)>=youngStart.ovr && Object.keys(young.attributes).some(k=>young.attributes[k]>youngStart.attributes[k]),'young player still grows');
+    assert(keeperStart-G.ovr(veterans[0])<defenderStart-G.ovr(old),'GK decline starts later');
   }
 }
 assert(veterans.filter(p=>p.pos!=='GK').every(p=>G.ovr(p)<85),'95 OVR field veterans drop below 85 by age 38');

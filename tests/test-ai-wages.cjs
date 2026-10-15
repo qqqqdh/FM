@@ -1,5 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),G=require('../engine.js');
+const {setRating}=require('./rating-helper.cjs');
 const round=n=>Math.round((n+Number.EPSILON)*100)/100;
 const due=(s,cid)=>round(s.players.reduce((total,p)=>{
   if(p.club<0)return total;
@@ -36,7 +37,8 @@ topGame.week=topGame.fixtures.findIndex(round=>round.some(([home])=>home===top.i
 G.autoWeek(topGame);
 assert(top.marketSpending.income>=10.5,'first-tier AI club receives its home gate plus the stadium bonus');
 
-const low={...G.roster(s)[0],atk:50,def:50,tech:50,pace:50}, high={...low,atk:100,def:100,tech:100,pace:100};
+const low=structuredClone(G.roster(s)[0]), high=structuredClone(G.roster(s).find(p=>p.pos==='FW'));
+setRating(G,low,50);setRating(G,high,100);
 assert.equal(G.marketWage(low),.1);
 assert.equal(G.marketWage(high),1.64);
 assert.equal(G.wage(low),low.salary,'existing contracts keep their signed wage');
@@ -61,8 +63,10 @@ G.upgradeSave(saved);
 assert.equal(JSON.stringify([saved.budget,ai.marketSpending]),migrated,'migration credits reserves once');
 const graduate=G.roster(saved,ai.id).find(p=>!p.loan);
 Object.assign(graduate,{age:25,atk:95,def:95,tech:95,pace:95,potential:110,salary:.08,contract:saved.season+1,promised:'rotation',joinedClub:ai.id,joinedAt:(saved.season-8)*52});
+setRating(G,graduate,95);
 const underContract=G.roster(saved,ai.id).find(p=>p!==graduate&&!p.loan);
 Object.assign(underContract,{age:25,atk:95,def:95,tech:95,pace:95,potential:110,salary:.08,contract:saved.season+2});
+setRating(G,underContract,95);
 assert.equal(G.wage(graduate),.08,'an active AI contract keeps its agreed wage');
 ai.facilitySeason=saved.season+1;
 const noRenewal=structuredClone(saved);

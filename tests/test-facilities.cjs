@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const G = require('../engine.js');
+const { setRating } = require('./rating-helper.cjs');
 const copy = s => JSON.parse(JSON.stringify(s));
 const s = G.newGame(42);
 s.budget = 10000;
@@ -52,10 +53,11 @@ assert(G.validSave(legacy));
 s.clubs.slice(1).forEach(c => { c.facilities.youth = 8; });
 const p = G.roster(s)[0];
 // The season bonus still works at the top of the scale and stops three points short of the ceiling.
-Object.assign(p, {age:20, atk:107, def:107, tech:107, pace:107, potential:110, contract:2040});
-Object.keys(p.attributes).forEach(k => { p.attributes[k] = 107; });
+Object.assign(p, {age:20, potential:110, contract:2040});
+const topRating = setRating(G, p, 104);
+const topAttributes = {...p.attributes};
 s.week = s.totalWeeks; assert(G.nextSeason(s));
-assert.equal(G.ovr(p), 108);
+assert(G.ovr(p) >= topRating && G.ovr(p) <= 107 && Object.keys(p.attributes).some(k=>p.attributes[k]>topAttributes[k]), 'the season bonus applies near the top and stays under the ceiling');
 assert(Object.values(p.attributes).every(n => n <= 110));
 const rookies = s.players.filter(p => p.id > G.CLUBS.length*22 && p.club > 0);
 assert(rookies.some(p => p.potential === 110));

@@ -1,10 +1,11 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),G=require('../engine.js');
+const {setRating}=require('./rating-helper.cjs');
 const copy=s=>JSON.parse(JSON.stringify(s));
 function reportedClub(s) {
   s.staff={coach:5,scout:5,medic:5};
   s.facilities={training:5,youth:5,recovery:4,stadium:3};
-  const squad=G.roster(s);squad.forEach(p=>Object.assign(p,{salary:.2,atk:75,def:75,tech:75,pace:75}));squad.at(-1).salary=.13;
+  const squad=G.roster(s);squad.forEach(p=>{setRating(G,p,75);p.salary=.2;});squad.at(-1).salary=.13;
   s.confidence=100;return s;
 }
 function eliteClub() {
@@ -12,7 +13,7 @@ function eliteClub() {
   for(const p of s.academy.slice(0,3))assert(G.promote(s,p.id).ok);
   const ratings=[86,83,94,93,92,86,85,83,80,80,91,91,90,89,89,87,84,83,92,92,91,91,90,87,81];
   const ages=[19,18,24,24,25,20,26,19,27,18,24,25,25,23,25,21,19,21,26,25,27,25,23,25,18];
-  G.roster(s).forEach((p,i)=>Object.assign(p,{atk:ratings[i],def:ratings[i],tech:ratings[i],pace:ratings[i],age:ages[i],salary:i===24?.45:.5,contract:s.season+1,history:[]}));
+  G.roster(s).forEach((p,i)=>{setRating(G,p,ratings[i]);Object.assign(p,{age:ages[i],salary:i===24?.45:.5,contract:s.season+1,history:[]});});
   return s;
 }
 async function rules() {

@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const G = require('../engine.js');
+const { setRating } = require('./rating-helper.cjs');
 const copy = x => JSON.parse(JSON.stringify(x));
 const s = G.newGame(42);
 const sample = (rating, age = 26) => ({id:1, pos:'FW', atk:rating, def:rating, tech:rating, pace:rating, age});
@@ -45,6 +46,7 @@ for (const [id, kind, win, draw, semi, champion] of [
 // Identical ability, different performance: a bench veteran can accept a pay cut.
 const p = G.roster(s).find(p => p.pos === 'FW');
 Object.assign(p, sample(75,31), {id:p.id, club:0, contract:s.season+1, salary:.4, appearances:1, goals:0, history:[]});
+setRating(G, p, 75);
 p.leagueStats = {matches:1,starts:0,minutes:90,goals:0,assists:0,shots:0,onTarget:0,cleanSheets:0};
 Object.assign(s.clubs[0], {played:20,pts:12,ga:35});
 const low = G.contractDemand(s,p,3,'rotation');

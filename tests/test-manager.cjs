@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'), G=require('../engine.js');
 const copy=s=>JSON.parse(JSON.stringify(s));
 const s=G.newGame(519);
-assert.equal(Object.keys(G.DETAILS).length,14);
+assert.equal(Object.keys(G.DETAILS).length,15);
 const old=copy(s); delete old.instructions;
 old.players.forEach(p=>{delete p.position;delete p.attributes;delete p.foot;delete p.ambition;});
 assert(G.validSave(old)); G.upgradeSave(old); assert(G.validSave(old));

@@ -2,8 +2,8 @@
 const assert=require('node:assert/strict'), G=require('../engine.js');
 const chosen=G.CLUBS.findIndex(c=>G.LEAGUES[c[4]].tier===3);
 const leagueReceipt=(game,id,week)=>{
-  const tier=game.leagues[game.clubs[id].league].tier,homes=game.fixtures[week].filter(([home])=>home===id).length;
-  return Number(((tier===1?0:tier===2?1.1:1)+homes*((tier===1?8:tier===2?1.25:1.5)+G.clubFacilities(game,id).stadium*1.25)).toFixed(2));
+  const homes=game.fixtures[week].filter(([home])=>home===id).length;
+  return Number((G.weeklyIncome(game,false,id)+homes*G.homeGate(game,id)).toFixed(2));
 };
 const s=G.newGame(42,chosen), domestic=s.competitions.filter(c=>c.kind==='lower-cup'), continental=s.competitions.filter(c=>c.kind==='lower-continental');
 assert.equal(domestic.length,46);
