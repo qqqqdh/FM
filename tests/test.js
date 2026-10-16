@@ -1,10 +1,11 @@
 'use strict';
+const completeDeal=require('./auction-helper.cjs');
 // Run with: node tests/test.js (Node's built-in assertions; no dependencies).
 const assert = require('node:assert/strict');
 const G = require('../engine.js');
 const clone = s => JSON.parse(JSON.stringify(s));
 const valid = s => assert(G.validSave(clone(s)), 'save must round-trip');
-const findTarget = s => s.players.find(p => p.club > 0 && G.canRelease(s, p.id) && G.askingPrice(s, p.id) < s.budget);
+const findTarget = s => s.players.find(p => p.club > 0 && G.canRelease(s, p.id) && G.askingPrice(s, p.id) < s.budget/3);
 
 // Every division exposed by the career picker has a complete, duplicate-free club list.
 assert.equal(new Set(G.LEAGUES.map(l => l.country)).size, 23);
@@ -66,13 +67,13 @@ valid(s);
 
 // Negotiation rejection must never mutate money, ownership, or lineup.
 let target = findTarget(s), before = JSON.stringify(s);
-assert.equal(G.deal(s, target.id, -1).ok, false);
-assert.equal(G.deal(s, target.id, NaN).ok, false);
-assert.equal(G.deal(s, target.id, s.budget + 1).ok, false);
-assert.equal(G.deal(s, target.id, 0).ok, false);
+assert.equal(completeDeal(G,s, target.id, -1).ok, false);
+assert.equal(completeDeal(G,s, target.id, NaN).ok, false);
+assert.equal(completeDeal(G,s, target.id, s.budget + 1).ok, false);
+assert.equal(completeDeal(G,s, target.id, 0).ok, false);
 assert.equal(JSON.stringify(s), before);
-let budget = s.budget, price = G.askingPrice(s, target.id);
-assert(G.deal(s, target.id, price).ok);
+let budget = s.budget, price = G.askingPrice(s, target.id)*3;
+assert(completeDeal(G,s, target.id, price).ok);
 assert.equal(s.budget, budget - price);
 assert.equal(target.club, 0);
 assert.equal(G.roster(s).length, 23);
@@ -81,17 +82,17 @@ valid(s);
 // Trades conserve all players and record the actual cash movement.
 target = findTarget(s);
 const swap = G.roster(s).find(p => G.canRelease(s, p.id)), seller = target.club;
-price = Math.max(0, G.askingPrice(s, target.id) - Math.floor(G.value(swap) * .85));
+price = Math.max(0, G.askingPrice(s, target.id)*3 - Math.floor(G.value(swap) * .85));
 budget = s.budget;
-assert(G.deal(s, target.id, price, swap.id).ok);
+assert(completeDeal(G,s, target.id, price, swap.id).ok);
 assert.equal(swap.club, seller); assert.equal(target.club, 0);
 assert.equal(s.budget, Math.round((budget - price) * 100) / 100);
 valid(s);
 
 const loan = findTarget(s), owner = loan.club;
-assert(G.deal(s, loan.id, Math.ceil(G.askingPrice(s, loan.id) * .2), null, true).ok);
+assert(completeDeal(G,s, loan.id, Math.ceil(G.askingPrice(s, loan.id) * .2), null, true).ok);
 assert.equal(loan.loan.owner, owner);
-assert.equal(G.deal(s, loan.id, 1).ok, false);
+assert.equal(completeDeal(G,s, loan.id, 1).ok, false);
 const sold = G.newGame(9), offer = sold.incoming[0];
 budget = sold.budget;
 assert(G.acceptOffer(sold, offer.id).ok);
@@ -153,7 +154,7 @@ for (let i = 0; i < 5; i++) {
   assert(G.substitute(s, s.clubs[0].lineup[i], incoming.id).ok);
 }
 assert.equal(G.substitute(s, s.clubs[0].lineup[0], current).ok, false);
-assert.equal(G.deal(s, candidate.id, 100).ok, false);
+assert.equal(completeDeal(G,s, candidate.id, 100).ok, false);
 G.setTactics(s, 'press', 0); G.setTactics(s, 'tempo', 2);
 let match = G.playWeek(s);
 assert(match.hg >= half.hg && match.ag >= half.ag);

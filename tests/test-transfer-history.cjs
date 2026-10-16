@@ -1,4 +1,5 @@
 'use strict';
+const completeDeal=require('./auction-helper.cjs');
 const assert = require('node:assert/strict');
 const G = require('../engine.js');
 

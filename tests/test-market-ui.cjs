@@ -44,7 +44,7 @@ const {chromium}=require('playwright');
     assert.equal(await tab.locator(`#modal [data-scout="${youth}"]`).count(),0);
     const target=await tab.evaluate(()=>{
       const p=state.players.find(p=>p.club>0&&!p.loan&&G.canRelease(state,p.id)&&G.askingPrice(state,p.id)>5);
-      negotiate(p.id);return {id:p.id,price:G.askingPrice(state,p.id)};
+      negotiate(p.id,true);return {id:p.id,price:G.askingPrice(state,p.id)};
     });
     await tab.locator('#transfer-type').selectOption('loan');
     await tab.locator('#purchase-option').check();

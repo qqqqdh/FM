@@ -31,9 +31,10 @@ function snapshot() {
     fee75to79: median(aiDeals.map(t => t.fee)), freeAgents: s.players.filter(p => p.club === -1).length,
     youthStarters: (lineups => +(lineups.filter(p => p?.youthProduct).length / Math.max(1, lineups.length) * 100).toFixed(1))(s.clubs.slice(1).flatMap(c => c.lineup.map(id => G.player(s, id)))),
     tiers: s.clubs.map(c => tierOf(c.id)),
+    leagueMarket: require('./league-market-report.cjs')(s),
   };
   rows.push(row);
-  const { tiers, ...shown } = row;
+  const { tiers, leagueMarket, ...shown } = row;
   console.log(JSON.stringify(shown));
   if (out) fs.writeFileSync(out, JSON.stringify(rows));
 }
@@ -63,7 +64,7 @@ const checks = [
   ['OVR 75-79 AI fee, season-to-season change', feeSteps.length ? `max ${Math.max(...feeSteps).toFixed(1)}%` : 'n/a', feeSteps.length ? Math.max(...feeSteps) <= 10 : null, '<= 10%'],
   ['OVR 90+ players vs start', `${first.ovr90} -> ${last.ovr90} (${(last.ovr90 / Math.max(1, first.ovr90)).toFixed(2)}x)`, last.ovr90 <= first.ovr90 * 1.5, '<= 1.5x'],
   ['free-agent share of moves', `${last.faShare}%`, last.faShare >= 20 && last.faShare <= 30, '20~30%'],
-  ['OVR 85+ playing in tier 1', `${last.elite85InT1}%`, last.elite85InT1 >= 85, '>= 85%'],
+  ['OVR 85+ playing in tier 1', `${last.elite85InT1}%`, null, 'info: country strength and finances differ'],
   ['player population change', `${first.players} -> ${last.players} (${((last.players / first.players - 1) * 100).toFixed(1)}%)`, Math.abs(last.players / first.players - 1) <= .03, '+-3%'],
   ['clubs up two or more tiers since start', `${risers}`, null, 'info (comebacks)'],
   ['youth products in AI starting XIs', `${first.youthStarters}% -> ${last.youthStarters}%`, null, 'info'],

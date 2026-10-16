@@ -1,4 +1,5 @@
 'use strict';
+const completeDeal=require('./auction-helper.cjs');
 const assert=require('node:assert/strict'), G=require('../engine.js');
 const copy=s=>JSON.parse(JSON.stringify(s));
 const s=G.newGame(519);
@@ -26,9 +27,9 @@ const lower=G.newGame(14,G.CLUBS.findIndex(c=>G.LEAGUES[c[4]].tier===3));lower.b
 const target=lower.players.find(p=>p.club>0 && lower.leagues[lower.clubs[p.club].league].tier===1 && G.canRelease(lower,p.id));
 const demand=G.wageDemand(lower,target), before=JSON.stringify(lower);
 assert(demand.salary>G.wage(target));
-assert.equal(G.deal(lower,target.id,G.askingPrice(lower,target.id),null,false,G.wage(target)).ok,false);
+assert.equal(completeDeal(G,lower,target.id,G.askingPrice(lower,target.id),null,false,G.wage(target)).ok,false);
 assert.equal(JSON.stringify(lower),before,'rejected salary must not move money or ownership');
-assert(G.deal(lower,target.id,G.askingPrice(lower,target.id),null,false,demand.salary).ok);
+assert(completeDeal(G,lower,target.id,G.askingPrice(lower,target.id)*3,null,false,demand.salary).ok);
 assert.equal(target.salary,demand.salary);assert.equal(target.club,0);
 const first=G.startMatch(s);assert.equal(s.pending.minute,0);assert.equal(first.hg+first.ag,0);
 const baseline=G.strength(s,0), positions=G.matchPositions(s,0);

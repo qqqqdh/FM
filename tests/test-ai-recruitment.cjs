@@ -33,6 +33,8 @@ const expiring=structuredClone(s);
 G.player(expiring,star.id).contract=s.season+1;
 assert(G.advanceSummerWeek(expiring).ok);
 assert(G.advanceSummerWeek(s).ok);
+assert(!s.transfers.some(t=>t.player===star.id&&t.to===buyer.id),'new auctions allow one market tick for user participation');
+assert(G.advanceSummerWeek(expiring).ok);assert(G.advanceSummerWeek(s).ok);
 assert(s.transfers.some(t=>t.text.includes(`AI 슈퍼스타: ${seller.name} → ${buyer.name}`)));
 assert(G.roster(s,buyer.id).length<=25);
 assert(G.clubMarketCapacity(s,buyer).budget<budget);

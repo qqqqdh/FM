@@ -48,3 +48,5 @@ dialog{color:var(--text);width:min(540px,calc(100% - 30px));max-height:90vh;bord
 .development-table thead th{position:sticky;top:0;z-index:1;background:var(--surface)}
 .development-table td>small{display:block;margin-top:4px}
 .segmented.formation-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+
+.auction-market details{padding:0 20px 16px}.auction-market summary{cursor:pointer;color:var(--lime);padding:12px 0}.auction-market-list{max-height:440px;overflow:auto}.auction-market-list .news-row{gap:12px}

@@ -1,4 +1,5 @@
 'use strict';
+const completeDeal=require('./auction-helper.cjs');
 const assert = require('node:assert/strict');
 const G = require('../engine.js');
 
@@ -6,7 +7,7 @@ const s = G.newGame(42, G.CLUBS.findIndex(c => c[0] === '전북 현대'));
 s.budget = 100000;
 const recruit = s.players.find(p => p.club > 0 && p.age <= 20 && G.canRelease(s, p.id));
 assert(recruit);
-assert(G.deal(s, recruit.id, G.askingPrice(s, recruit.id), null, false, G.wageDemand(s, recruit).salary, null, true).ok);
+assert(completeDeal(G,s, recruit.id, G.askingPrice(s, recruit.id), null, false, G.wageDemand(s, recruit).salary, null, true).ok);
 assert(s.academy.includes(recruit) && !G.player(s, recruit.id));
 const own = G.roster(s).find(p => p.age <= 23 && G.canRelease(s, p.id));
 assert(own && G.demote(s, own.id).ok);
