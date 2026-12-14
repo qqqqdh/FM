@@ -1,6 +1,6 @@
 {
   "name": "touchline",
-  "version": "0.3.1",
+  "version": "0.3.25",
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
@@ -19,18 +19,24 @@
       "style.css",
       "world.js",
       "engine.js",
+      "season-worker.js",
       "manager.js",
       "app.js",
+      "career-storage.js",
+      "youth-office*",
       "sw.js",
       "manifest.webmanifest",
       "icons/**",
       "desktop/main.cjs",
+      "desktop/office-link.cjs",
       "package.json"
     ],
+    "extraFiles": [{ "from": "desktop/Youth-Office.cmd", "to": "Youth-Office.cmd" }],
     "directories": { "output": "dist" },
     "win": { "target": "nsis", "icon": "icons/icon.ico" },
     "nsis": {
       "artifactName": "TOUCHLINE-Setup-${version}.${ext}",
+      "include": "desktop/youth-office.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }

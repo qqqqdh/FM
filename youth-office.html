@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'">
+  <title>유스 운영실 · TOUCHLINE</title>
+  <link rel="icon" href="icons/touchline.svg"><link rel="stylesheet" href="youth-office.css">
+  <script defer src="youth-office.js"></script>
+</head>
+<body>
+  <main>
+    <header><div><p class="brand">TOUCHLINE</p><h1>유스 운영실</h1></div><button id="reload" type="button">커리어 다시 열기</button></header>
+    <label class="field" id="source-field" hidden>커리어 선택 <select id="source"><option value="game">설치된 게임과 연동</option><option value="local">웹에 저장된 커리어</option></select></label>
+    <p id="link-state" role="status"></p>
+    <section class="career"><div><h2 id="club">커리어 불러오는 중</h2><p id="calendar"></p></div>
+      <div class="files"><button id="import">세이브 가져오기</button><input id="file" type="file" accept=".json,application/json" hidden><button id="export" disabled>JSON 내보내기</button></div></section>
+    <div class="stats"><section><h3>영입 대상 FA</h3><strong id="free">—</strong></section><section><h3>우리 유스</h3><strong id="academy">—</strong></section><section><h3>임대 대상 유스</h3><strong id="eligible">—</strong></section><section><h3>옵션 임대 중</h3><strong id="away">—</strong></section></div>
+    <div class="columns"><section class="card"><h2>영입·임대 매크로</h2>
+      <p id="fa-summary"></p><p id="loan-summary"></p>
+      <details id="rule-panel"><summary>매크로 조건 설정</summary>
+        <form id="rules-form">
+          <fieldset id="rule-fields" disabled>
+            <fieldset><legend>FA 유스 영입</legend>
+              <label class="toggle"><input type="checkbox" name="faEnabled"> FA 영입 사용</label>
+              <div class="rule-grid">
+                <label>최대 나이 (세)<input name="faMaxAge" type="number" min="15" max="23" required></label>
+                <label>최소 현재 OVR<input name="faMinOvr" type="number" min="1" max="110" required></label>
+                <label>최소 잠재력<input name="faMinPotential" type="number" min="1" max="110" required></label>
+              </div>
+            </fieldset>
+            <fieldset><legend>우리 유스 임대</legend>
+              <label class="toggle"><input type="checkbox" name="loanEnabled"> 임대 사용</label>
+              <label class="rule-select">임대 대상<select name="loanMode">
+                <option value="either">잠재력 또는 나이 중 하나 충족</option><option value="both">잠재력과 나이 모두 충족</option>
+                <option value="potential">잠재력만 적용</option><option value="age">나이만 적용</option>
+              </select></label>
+              <div class="rule-grid">
+                <label>최대 잠재력<input name="loanMaxPotential" type="number" min="1" max="110" required></label>
+                <label>지정 나이 (정확히 몇 세)<input name="loanAge" type="number" min="15" max="23" required></label>
+                <label>리그 출전 약속 (분)<input name="loanMinutes" type="number" min="0" max="1800" required></label>
+                <label>우리 구단 주급 부담 (%)<input name="loanWageShare" type="number" min="0" max="100" required></label>
+              </div>
+              <label class="toggle"><input type="checkbox" name="requireOption"> 완전이적 옵션이 있는 제안만 수락</label>
+            </fieldset>
+            <div class="actions"><button class="primary" type="submit" id="save-rules">조건 저장</button>
+              <button type="button" id="default-rules">기본값 불러오기</button>
+              <button type="button" id="reload-rules" hidden>최신 조건 불러오기</button></div>
+          </fieldset>
+          <p id="rule-hint" role="status"></p>
+        </form>
+      </details>
+      <label class="toggle"><input id="auto" type="checkbox" disabled> 게임·운영실에서 주차 진행 시 자동 실행</label>
+      <button class="primary" id="run" disabled>지금 매크로 실행</button></section>
+      <section class="card"><h2>커리어 진행</h2><p id="step-info">현재 커리어를 열면 이곳에서 경기와 이적시장을 진행할 수 있습니다.</p>
+      <label class="field">진행 횟수 <select id="count"><option value="1">1회</option><option value="4">4회</option><option value="10">10회</option></select></label>
+      <div class="actions"><button id="advance" disabled>다음 주 진행</button><button id="stop" hidden>이번 진행 후 중지</button></div></section></div>
+    <section class="card"><h2>최근 매크로 결과</h2><p id="result">실행 기록이 없습니다.</p><p id="waiting-reasons" hidden></p><ul id="moves"></ul></section>
+    <section class="card loan-report" aria-labelledby="youth-heading"><h2 id="youth-heading">구단 전체 유스 통계</h2>
+      <p id="youth-squad"></p><p id="youth-development"></p><p id="youth-league"></p>
+      <div class="loan-scroll"><table aria-label="현재 보유 유스의 이번 시즌 대회별 개인 기록 합계"><thead><tr>
+        <th>개인 기록 합계</th><th>출전</th><th>선발</th><th>출전 시간</th><th>골</th><th>도움</th>
+      </tr></thead><tbody id="youth-totals"></tbody></table></div>
+      <div class="youth-filters"><label>이름 검색 <input id="youth-search" type="search"></label>
+        <label>소속 <select id="youth-filter"><option value="all">전체 유스</option><option value="home">아카데미</option><option value="away">임대 중</option></select></label>
+        <label>정렬 <select id="youth-sort"><option value="growth">성장폭 큰 순</option><option value="minutes">출전 시간순</option><option value="goals">골순</option><option value="assists">도움순</option><option value="ovr">현재 OVR순</option></select></label></div>
+      <p id="youth-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-label="유스 선수 명단"><table><thead><tr>
+        <th>선수</th><th>소속</th><th>포지션</th><th>나이</th><th>현재 OVR</th><th>잠재력</th><th>시즌 OVR 변화</th><th>출전(분)</th><th>골</th><th>도움</th>
+      </tr></thead><tbody id="youth-rows"></tbody></table></div>
+      <nav class="report-pages" id="youth-pages" aria-label="유스 선수 페이지"><button id="youth-prev">이전</button><span id="youth-page"></span><button id="youth-next">다음</button></nav>
+    </section>
+    <section class="card loan-report"><h2 id="loan-heading">임대 선수 리그 성적</h2>
+      <label>정렬 <select id="loan-sort"><option value="minutes">출전 시간순</option><option value="growth">임대 OVR 성장폭순</option><option value="goals">골순</option><option value="assists">도움순</option></select></label>
+      <p id="loan-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="loan-heading"><table><thead><tr>
+        <th>선수</th><th>임대 구단</th><th>경기</th><th>선발</th><th>출전 시간</th><th>약속</th><th>골</th><th>도움</th><th>무실점</th><th>임대 OVR 변화</th><th>상태</th>
+      </tr></thead><tbody id="loan-rows"></tbody></table></div>
+      <nav class="report-pages" id="loan-pages" aria-label="임대 성적 페이지"><button id="loan-prev">이전</button><span id="loan-page"></span><button id="loan-next">다음</button></nav>
+    </section>
+    <section class="card loan-report"><h2 id="destination-heading">구단별 임대 인원</h2>
+      <label>구단 검색 <input type="search" id="destination-search"></label><p id="destination-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="destination-heading"><table><thead><tr>
+        <th>임대 구단</th><th>시즌 신규 임대</th><th>현재 임대 중</th><th>시즌 완전이적</th>
+      </tr></thead><tbody id="destination-rows"></tbody></table></div>
+      <nav class="report-pages" id="destination-pages" aria-label="임대 구단 페이지"><button id="destination-prev">이전</button><span id="destination-page"></span><button id="destination-next">다음</button></nav>
+    </section>
+    <section class="card loan-report"><h2 id="option-heading">완전이적 옵션 기록</h2>
+      <figure class="option-chart"><div class="chart-disc"><canvas id="option-pie" width="320" height="320" role="img" aria-label="완전이적 옵션 행사 비율"></canvas>
+        <span aria-hidden="true"><b id="option-rate">—</b>행사율</span></div>
+        <figcaption><h3>시즌 옵션 행사율</h3><p>이번 시즌 유효했던 우리 구단의 옵션 계약 중 실제 완전이적으로 이어진 비율</p>
+          <ul id="option-legend"></ul></figcaption></figure>
+      <p id="option-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="option-heading"><table><thead><tr>
+        <th>선수</th><th>임대 구단</th><th>옵션 금액</th><th>약정 시점</th><th>행사 시점</th><th>상태</th>
+      </tr></thead><tbody id="option-rows"></tbody></table></div>
+      <nav class="report-pages" id="option-pages" aria-label="완전이적 옵션 페이지"><button id="option-prev">이전</button><span id="option-page"></span><button id="option-next">다음</button></nav>
+    </section>
+    <section class="card loan-report"><h2 id="sold-heading">완전이적 선수 추적</h2>
+      <label>옵션 행사 시즌 <select id="sold-season"></select></label><p id="sold-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="sold-heading"><table><thead><tr>
+        <th>선수</th><th>영입 구단</th><th>현재 소속</th><th>행사 OVR</th><th>현재 OVR</th><th>경기</th><th>출전(분)</th><th>골</th><th>도움</th>
+      </tr></thead><tbody id="sold-rows"></tbody></table></div>
+      <nav class="report-pages" id="sold-pages" aria-label="완전이적 선수 페이지"><button id="sold-prev">이전</button><span id="sold-page"></span><button id="sold-next">다음</button></nav>
+    </section>
+    <p id="status" role="status" aria-live="polite">저장소를 열고 있습니다.</p>
+  </main>
+  <dialog id="youth-profile" aria-labelledby="profile-name">
+    <div class="profile-header"><div><h2 id="profile-name"></h2><p id="profile-meta"></p></div><form method="dialog"><button autofocus>닫기</button></form></div>
+    <h3>성적</h3><p id="profile-experience"></p>
+    <div class="loan-scroll"><table aria-label="시즌별 선수 성적"><thead><tr><th>시즌</th><th>대회 · 소속</th><th>출전</th><th>선발</th><th>시간(분)</th><th>골</th><th>도움</th><th>무실점</th></tr></thead><tbody id="profile-stats"></tbody></table></div>
+    <section id="profile-skills" hidden><h3>선수 세부 능력치</h3><dl id="profile-attributes"></dl></section>
+    <h3>성장세</h3><p id="profile-trend"></p>
+    <div class="loan-scroll"><table aria-label="OVR과 잠재력 관측 기록"><thead><tr><th>측정 시점</th><th>OVR</th><th>잠재력</th><th>직전 대비 OVR</th></tr></thead><tbody id="profile-growth"></tbody></table></div>
+  </dialog>
+</body>
+</html>

@@ -980,11 +980,21 @@
     ]
   };
 
+  // Reuse the same competition slots and IDs when bringing older careers up to this club list.
+  const clubRenames = {
+    ES:{'Gimnástica 로그로뇨 B':'알라베스 B'},
+    DE:{'베헨 비스바덴 II':'프랑크푸르트 II','FC 본 B':'쾰른 II','FC 노이스 B':'뒤셀도르프 II','TuS 묀헨글라트바흐 B':'묀헨글라트바흐 II','VfB 크레펠트 B':'레버쿠젠 II'},
+    IT:{'US 리에티 B':'AS 로마 B'},
+    FR:{'발랑시엔 II':'릴 II','FC 아브랑쉬 B':'르아브르 B','US 반 B':'렌 B','Entente 니오르 B':'낭트 B'},
+    PT:{'포르투갈 리가 포르투갈 2 17':'파렌세','AD 빌라헤알 B':'비토리아 기마랑이스 B','FC 구아르다 B':'아카데미쿠 비제우 B','Vitoria de 카스텔루브랑쿠 B':'에스토릴 B'},
+    NL:{'VV 렐리스타트 B':'즈볼러 B','RKSV 아른험 B':'NEC B','SV 두틴험 B':'데 흐라프스합 B'}
+  };
   const seen = new Set();
-  function completeTeams(raw, count, nation, leagueName) {
+  function completeTeams(raw, count, nation, leagueName, flag) {
     const result = raw.slice(0, count);
     for (let i = result.length + 1; result.length < count; i++) result.push(`${nation} ${leagueName} ${String(i).padStart(2, '0')}`);
-    return result.map(name => {
+    return result.map(original => {
+      const name = clubRenames[flag]?.[original] || original;
       let unique = name, suffix = 2;
       while (seen.has(unique)) unique = `${name} ${suffix++}`;
       seen.add(unique); return unique;
@@ -1002,7 +1012,7 @@
       european: isEuropean,
       asian: isAsian,
        pyramid: 4,
-      teams: completeTeams(raw, count, nation, names[flag][i]),
+      teams: completeTeams(raw, count, nation, names[flag][i], flag),
       groupSizes: groupSizes[flag]?.[i] || null,
       rounds: i===0&&count===12 ? ({SC:38,KR:38,AU:26,QA:22}[flag]||null) : flag==='SC'&&i>0&&count===10 ? 36 : null,
        calendarSpan:i===0&&flag==='AU'?28:null,
@@ -1011,10 +1021,11 @@
   })).concat(nations.map(([flag, country, nation]) => ({
     name:`${nation} ${fourthNames[flag]}`, nation, country, flag,
     tier:4, european:!asianFlags.includes(flag)&&flag!=='BR', asian:asianFlags.includes(flag), pyramid:4,
-    teams:completeTeams(fourthTeams[flag],(fourthGroups[flag]||[12]).reduce((a,n)=>a+n,0),nation,fourthNames[flag]), groupSizes:fourthGroups[flag]?.length>1?fourthGroups[flag]:null, rounds:flag==='SC'?36:null
+    teams:completeTeams(fourthTeams[flag],(fourthGroups[flag]||[12]).reduce((a,n)=>a+n,0),nation,fourthNames[flag],flag), groupSizes:fourthGroups[flag]?.length>1?fourthGroups[flag]:null, rounds:flag==='SC'?36:null
   })));
 
   leagues.rosters = rosters;
+  leagues.clubRenames = clubRenames;
   if (typeof module !== 'undefined' && module.exports) module.exports = leagues;
   else root.TOUCHLINE_WORLD = leagues;
 })(globalThis);
