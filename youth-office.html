@@ -61,26 +61,46 @@
         <th>개인 기록 합계</th><th>출전</th><th>선발</th><th>출전 시간</th><th>골</th><th>도움</th>
       </tr></thead><tbody id="youth-totals"></tbody></table></div>
       <div class="youth-filters"><label>이름 검색 <input id="youth-search" type="search"></label>
-        <label>소속 <select id="youth-filter"><option value="all">전체 유스</option><option value="home">아카데미</option><option value="away">임대 중</option></select></label></div>
+        <label>소속 <select id="youth-filter"><option value="all">전체 유스</option><option value="home">아카데미</option><option value="away">임대 중</option></select></label>
+        <label>정렬 <select id="youth-sort"><option value="growth">성장폭 큰 순</option><option value="minutes">출전 시간순</option><option value="goals">골순</option><option value="assists">도움순</option><option value="ovr">현재 OVR순</option></select></label></div>
       <p id="youth-count"></p>
       <div class="loan-scroll" tabindex="0" aria-label="유스 선수 명단"><table><thead><tr>
-        <th>선수</th><th>소속</th><th>포지션</th><th>나이</th><th>현재 OVR</th><th>잠재력</th><th>시즌 OVR 변화</th>
+        <th>선수</th><th>소속</th><th>포지션</th><th>나이</th><th>현재 OVR</th><th>잠재력</th><th>시즌 OVR 변화</th><th>출전(분)</th><th>골</th><th>도움</th>
       </tr></thead><tbody id="youth-rows"></tbody></table></div>
       <nav class="report-pages" id="youth-pages" aria-label="유스 선수 페이지"><button id="youth-prev">이전</button><span id="youth-page"></span><button id="youth-next">다음</button></nav>
     </section>
     <section class="card loan-report"><h2 id="loan-heading">임대 선수 리그 성적</h2>
+      <label>정렬 <select id="loan-sort"><option value="minutes">출전 시간순</option><option value="growth">임대 OVR 성장폭순</option><option value="goals">골순</option><option value="assists">도움순</option></select></label>
       <p id="loan-count"></p>
       <div class="loan-scroll" tabindex="0" aria-labelledby="loan-heading"><table><thead><tr>
-        <th>선수</th><th>임대 구단</th><th>경기</th><th>선발</th><th>출전 시간</th><th>약속</th><th>골</th><th>도움</th><th>무실점</th><th>상태</th>
+        <th>선수</th><th>임대 구단</th><th>경기</th><th>선발</th><th>출전 시간</th><th>약속</th><th>골</th><th>도움</th><th>무실점</th><th>임대 OVR 변화</th><th>상태</th>
       </tr></thead><tbody id="loan-rows"></tbody></table></div>
       <nav class="report-pages" id="loan-pages" aria-label="임대 성적 페이지"><button id="loan-prev">이전</button><span id="loan-page"></span><button id="loan-next">다음</button></nav>
     </section>
+    <section class="card loan-report"><h2 id="destination-heading">구단별 임대 인원</h2>
+      <label>구단 검색 <input type="search" id="destination-search"></label><p id="destination-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="destination-heading"><table><thead><tr>
+        <th>임대 구단</th><th>시즌 신규 임대</th><th>현재 임대 중</th><th>시즌 완전이적</th>
+      </tr></thead><tbody id="destination-rows"></tbody></table></div>
+      <nav class="report-pages" id="destination-pages" aria-label="임대 구단 페이지"><button id="destination-prev">이전</button><span id="destination-page"></span><button id="destination-next">다음</button></nav>
+    </section>
     <section class="card loan-report"><h2 id="option-heading">완전이적 옵션 기록</h2>
+      <figure class="option-chart"><div class="chart-disc"><canvas id="option-pie" width="320" height="320" role="img" aria-label="완전이적 옵션 행사 비율"></canvas>
+        <span aria-hidden="true"><b id="option-rate">—</b>행사율</span></div>
+        <figcaption><h3>시즌 옵션 행사율</h3><p>이번 시즌 유효했던 우리 구단의 옵션 계약 중 실제 완전이적으로 이어진 비율</p>
+          <ul id="option-legend"></ul></figcaption></figure>
       <p id="option-count"></p>
       <div class="loan-scroll" tabindex="0" aria-labelledby="option-heading"><table><thead><tr>
         <th>선수</th><th>임대 구단</th><th>옵션 금액</th><th>약정 시점</th><th>행사 시점</th><th>상태</th>
       </tr></thead><tbody id="option-rows"></tbody></table></div>
       <nav class="report-pages" id="option-pages" aria-label="완전이적 옵션 페이지"><button id="option-prev">이전</button><span id="option-page"></span><button id="option-next">다음</button></nav>
+    </section>
+    <section class="card loan-report"><h2 id="sold-heading">완전이적 선수 추적</h2>
+      <label>옵션 행사 시즌 <select id="sold-season"></select></label><p id="sold-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="sold-heading"><table><thead><tr>
+        <th>선수</th><th>영입 구단</th><th>현재 소속</th><th>행사 OVR</th><th>현재 OVR</th><th>경기</th><th>출전(분)</th><th>골</th><th>도움</th>
+      </tr></thead><tbody id="sold-rows"></tbody></table></div>
+      <nav class="report-pages" id="sold-pages" aria-label="완전이적 선수 페이지"><button id="sold-prev">이전</button><span id="sold-page"></span><button id="sold-next">다음</button></nav>
     </section>
     <p id="status" role="status" aria-live="polite">저장소를 열고 있습니다.</p>
   </main>
@@ -88,6 +108,7 @@
     <div class="profile-header"><div><h2 id="profile-name"></h2><p id="profile-meta"></p></div><form method="dialog"><button autofocus>닫기</button></form></div>
     <h3>성적</h3><p id="profile-experience"></p>
     <div class="loan-scroll"><table aria-label="시즌별 선수 성적"><thead><tr><th>시즌</th><th>대회 · 소속</th><th>출전</th><th>선발</th><th>시간(분)</th><th>골</th><th>도움</th><th>무실점</th></tr></thead><tbody id="profile-stats"></tbody></table></div>
+    <section id="profile-skills" hidden><h3>선수 세부 능력치</h3><dl id="profile-attributes"></dl></section>
     <h3>성장세</h3><p id="profile-trend"></p>
     <div class="loan-scroll"><table aria-label="OVR과 잠재력 관측 기록"><thead><tr><th>측정 시점</th><th>OVR</th><th>잠재력</th><th>직전 대비 OVR</th></tr></thead><tbody id="profile-growth"></tbody></table></div>
   </dialog>

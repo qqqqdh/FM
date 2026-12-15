@@ -2,6 +2,24 @@
 const officeGameLock='touchline-career-game';
 const officeChannelName='touchline-youth-office-v1';
 
+function officeBuyout(s,d) {
+  const rec=d.loanRecord,p=FM.player(s,d.player)||s.academy.find(p=>p.id===d.player);
+  let live=null,afterSale=null;
+  if(p){
+    const stats=p.retired?null:FM.seasonLeagueRecord(p);
+    const base=rec?.seasonAtSale??(d.loanSeason!=null&&d.loanSeason<d.season?rec?.stats:null);
+    if(stats&&base&&d.season===s.season){
+      afterSale=Object.fromEntries(Object.keys(stats).map(k=>[k,stats[k]!=null&&base[k]!=null&&stats[k]>=base[k]?stats[k]-base[k]:null]));
+    }
+    const attributes=FM.detail(p).attributes;
+    live={club:p.retired?'은퇴':p.club===-2?'우리 유스':s.clubs[p.club]?.name||'FA',retired:!!p.retired,age:p.age,
+      ovr:FM.ovr(p),potential:p.potential,stats,attributes:Object.entries(FM.DETAILS).map(([k,label])=>[label,attributes[k]])};
+  }
+  return {id:d.player,name:rec?.name??p?.name??('선수 #'+d.player),pos:rec?.pos??p?.pos,to:d.to,club:s.clubs[d.to].name,
+    signedSeason:d.loanSeason,signedWeek:rec?.contractWeek??null,signedSummer:rec?.contractSummer??null,
+    price:d.option,promised:rec?.promised??null,stats:rec?.stats??{minutes:d.loanMinutes},boughtSeason:d.season,boughtWeek:d.week,boughtSummer:d.summerWeek??null,
+    startOvr:d.startOvr,endOvr:d.endOvr,startPotential:d.startPotential,endPotential:rec?.endPotential??null,live,afterSale};
+}
 function officeSeasonLoans(s) {
   const rows=[];
   for(const p of s.players){
@@ -14,11 +32,7 @@ function officeSeasonLoans(s) {
   }
   for(const d of s.loanDecisions||[]){
     if(d.from!==0||d.season!==s.season||d.decision!=='accepted')continue;
-    const rec=d.loanRecord,p=rec?null:FM.player(s,d.player)||s.retiredPlayers?.find(p=>p.id===d.player);
-    rows.push({id:d.player,name:rec?.name??p?.name??('선수 #'+d.player),pos:rec?.pos??p?.pos,to:d.to,club:s.clubs[d.to].name,
-      signedSeason:d.loanSeason,signedWeek:rec?.contractWeek??null,signedSummer:rec?.contractSummer??null,
-      price:d.option,promised:rec?.promised??null,stats:rec?.stats??{minutes:d.loanMinutes},boughtWeek:d.week,boughtSummer:d.summerWeek??null,
-      startOvr:d.startOvr,endOvr:d.endOvr,startPotential:d.startPotential,endPotential:rec?.endPotential??null});
+    rows.push(officeBuyout(s,d));
   }
   // Older contracts have no signing round. Match this season's outgoing loan transactions by player and club.
   const missing=new Map();
@@ -31,6 +45,26 @@ function officeSeasonLoans(s) {
     if(!missing.size)break;
   }
   return rows.sort((a,b)=>b.stats.minutes-a.stats.minutes||a.name.localeCompare(b.name,'ko')||a.id-b.id);
+}
+function officeLoanDistribution(s,rows) {
+  const teams=new Map(),options={exercised:0,pending:0,expired:0};
+  function team(id) {
+    if(!teams.has(id))teams.set(id,{name:s.clubs[id].name,sent:new Set(),active:new Set(),bought:new Set()});
+    return teams.get(id);
+  }
+  for(const t of s.transfers){
+    if(t.season<s.season)break;
+    if(t.season===s.season&&t.from===0&&t.to>0&&t.kind==='loan')team(t.to).sent.add(t.player);
+  }
+  for(const r of rows){
+    const club=team(r.to),active=r.boughtWeek==null;
+    if(r.signedSeason===s.season)club.sent.add(r.id);
+    (active?club.active:club.bought).add(r.id);
+    if(r.price>0)options[active?'pending':'exercised']++;
+  }
+  for(const d of s.loanDecisions||[])if(d.season===s.season&&d.from===0&&d.decision==='rejected'&&d.option>0)options.expired++;
+  return {options,clubs:Array.from(teams.values(),t=>({name:t.name,sent:t.sent.size,active:t.active.size,bought:t.bought.size}))
+    .sort((a,b)=>b.sent-a.sent||b.active-a.active||a.name.localeCompare(b.name,'ko'))};
 }
 function officeYouthOverview(s,loans) {
   const players=[],loanById=new Map(loans.filter(r=>r.academy&&r.boughtWeek==null).map(r=>[r.id,r]));
@@ -56,7 +90,9 @@ function officeYouthOverview(s,loans) {
     if(loan)totals.away++;
     totals.ovr+=ovr;totals.potential+=p.potential;
     if(change!=null){totals.measured++;totals.growth+=change;if(change>0)totals.improved++;}
-    players.push({id:p.id,name:p.name,age:p.age,pos:p.position||p.pos,ovr,potential:p.potential,away:!!loan,
+    const seasonStats={};
+    for(const k of ['minutes','goals','assists'])seasonStats[k]=(seasonYouth?.[k]??0)+(loan?.stats?.[k]??0);
+    players.push({id:p.id,name:p.name,age:p.age,pos:p.position||p.pos,ovr,potential:p.potential,away:!!loan,seasonStats,
       change,marks,youthStats,youthMinutes:p.youthMinutes||0,
       history:(p.history||[]).map(h=>({season:h.season,club:h.clubName||s.clubs[h.club]?.name,matches:h.appearances,
         starts:h.starts,minutes:h.minutes,goals:h.goals,assists:h.assists,cleanSheets:h.cleanSheets}))});
@@ -77,7 +113,9 @@ function officeOverview(s,revision) {
     budget:s.budget,open:FM.windowOpen(s),free:free.length,academy:s.academy.length,eligible:eligible.length,
     rules:s.youthMacroRules||FM.defaultYouthRules,defaultRules:FM.defaultYouthRules,
     away:s.players.filter(p=>p.loan?.academy&&p.loan.owner===0&&p.loan.purchasePrice>0).length,
-    seasonLoans,youth:officeYouthOverview(s,seasonLoans),result,moves:result?.recent||[]};
+    seasonLoans,youth:officeYouthOverview(s,seasonLoans),distribution:officeLoanDistribution(s,seasonLoans),
+    pastBuyouts:(s.loanDecisions||[]).filter(d=>d.from===0&&d.decision==='accepted'&&d.season<s.season).map(d=>officeBuyout(s,d)),
+    result,moves:result?.recent||[]};
 }
 function officeMutation(s,action,value) {
   if(!s?.careerSelected)throw new Error('먼저 커리어를 열어 주세요.');

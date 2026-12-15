@@ -2822,11 +2822,19 @@
     if(loan.owner===0&&decision==='accepted'){
       entry.summerWeek=s.summerWeek||0;
       entry.loanRecord={name:p.name,pos:p.pos,endPotential:p.potential,promised:loan.minutes??null,contractWeek:loan.contractWeek??null,contractSummer:loan.contractSummer??null,stats:loanLeagueRecord(s,p)};
+      entry.loanRecord.seasonAtSale=seasonLeagueRecord(p);
     }
     s.loanDecisions.push(entry);
   }
   function loanLeagueRecord(s,p) {
     return Object.fromEntries(['matches','starts','minutes','goals','assists','cleanSheets'].map(key=>[key,loanStat(s,p,key)]));
+  }
+  function seasonLeagueRecord(p) {
+    const stats=p.leagueStats||{},matches=stats.matches??p.appearances??0;
+    const record={matches};
+    for(const key of ['starts','minutes','goals','assists','cleanSheets'])
+      record[key]=stats[key]??(key==='goals'?p.goals:null)??(matches===0?0:null);
+    return record;
   }
   function buyLoanPlayer(s, id, expiry = false) {
     const p=player(s,id), loan=p?.loan;
@@ -4437,6 +4445,7 @@
         for(const x of s.loanDecisions){
           if(x?.loanRecord!==undefined) {
             const r=x.loanRecord,whole=v=>Number.isInteger(v)&&v>=0;
+            if(r?.seasonAtSale!==undefined&&(!r.seasonAtSale||!['matches','starts','minutes','goals','assists','cleanSheets'].every(k=>r.seasonAtSale[k]===null||whole(r.seasonAtSale[k]))))return false;
             if(!r||typeof r.name!=='string'||!['GK','DF','MF','FW'].includes(r.pos)||
               ![r.contractWeek,r.contractSummer,r.promised].every(v=>v===null||whole(v))||
               !['matches','starts','minutes','goals','assists','cleanSheets'].every(k=>whole(r.stats?.[k])))return false;
@@ -4574,6 +4583,7 @@
   api.rawOvr = rawOvr;
   api.runYouthMacro = runYouthMacro;
   api.loanLeagueRecord = loanLeagueRecord;
+  api.seasonLeagueRecord = seasonLeagueRecord;
   api.youthMacroFreeAgent = p=>matchesYouthFA(p,defaultYouthRules);
   api.youthMacroTargets = youthMacroTargets;
   api.defaultYouthRules = defaultYouthRules;
