@@ -280,27 +280,61 @@
     const rounds = singleRoundRobin(ids);
     return rounds.concat(rounds.map(r => r.map(([h, a]) => [a, h])));
   }
-  function scheduleFor12Teams(ids) {
+  const CURRENT_CALENDAR = 4;
+  function scheduleFor12Teams(ids, balancedVenues) {
     const single = singleRoundRobin(ids);
-    const r1 = single;
     const r2 = single.map(r => r.map(([h, a]) => [a, h]));
-    const r3 = single.map((r, i) => r.map(([h, a]) => i % 2 === 0 ? [h, a] : [a, h]));
     const top6 = ids.slice(0, 6), bot6 = ids.slice(6, 12);
     const topRounds = singleRoundRobin(top6), botRounds = singleRoundRobin(bot6);
     const finalRounds = Array.from({ length: 5 }, (_, w) => [...topRounds[w], ...botRounds[w]]);
-    return [...r1, ...r2, ...r3, ...finalRounds];
+    if (!balancedVenues) {
+      const r3 = single.map((r, i) => r.map(([h, a]) => i % 2 === 0 ? [h, a] : [a, h]));
+      return [...single, ...r2, ...r3, ...finalRounds];
+    }
+    // Three of the six cross-group offsets are home. Within a group the split reverses the third meeting.
+    function thirdMeeting([a, b]) {
+      const i = ids.indexOf(a), j = ids.indexOf(b);
+      const first = Math.min(i, j), second = Math.max(i, j);
+      const offset = (second - first) % 6;
+      return offset < 3 ? [ids[first], ids[second]] : [ids[second], ids[first]];
+    }
+    const third = single.map(round => round.map(thirdMeeting));
+    const split = finalRounds.map(round => round.map(pair => thirdMeeting(pair).reverse()));
+    return [...single, ...r2, ...third, ...split];
   }
-  function schedule(clubs, leagues = LEAGUES, compact = false) {
+  function balanceRoundPair(first, second) {
+    const opponents = round => new Map(round.flatMap(([a, b]) => [[a, b], [b, a]]));
+    const firstOpponent = opponents(first), secondOpponent = opponents(second);
+    const firstHosts = new Set();
+    // Two rounds without byes form even cycles. Alternate hosts along each cycle to give each club one home game.
+    for (const [a, b] of first) {
+      if (firstHosts.has(a) || firstHosts.has(b)) continue;
+      let club = a;
+      while (!firstHosts.has(club)) {
+        firstHosts.add(club);
+        club = secondOpponent.get(firstOpponent.get(club));
+      }
+    }
+    for (const match of first) if (!firstHosts.has(match[0])) match.reverse();
+    for (const match of second) if (firstHosts.has(match[0])) match.reverse();
+  }
+  function schedule(clubs, leagues, calendarVersion) {
+    const compact = calendarVersion >= 2;
     const leagueRounds = leagues.map((league, group) => {
       const ids = Array.isArray(clubs) ? clubs.filter(c => c.league === group).map(c => c.id) : Array.from({ length: league.teams.length }, (_, i) => i);
-      if (league.rounds === 38 && ids.length === 12 || !compact && ids.length === 12 && league.tier === 1) return scheduleFor12Teams(ids);
+      if (league.rounds === 38 && ids.length === 12 || !compact && ids.length === 12 && league.tier === 1) return scheduleFor12Teams(ids, calendarVersion >= 3);
       const sizes = Array.isArray(league.groupSizes) && league.groupSizes.reduce((a, n) => a + n, 0) === ids.length ? league.groupSizes : [ids.length];
       let offset = 0;
       const groupedRounds = sizes.map(size => {
         const rounds = roundRobin(ids.slice(offset, offset + size)); offset += size;
         if (sizes.length === 1 && league.rounds > rounds.length) {
           const extra = league.rounds - rounds.length;
-          rounds.push(...(extra >= rounds.length ? rounds : singleRoundRobin(ids)).slice(0,extra).map(r=>r.map(([h,a])=>[a,h])));
+          const draw = extra >= rounds.length ? rounds : singleRoundRobin(ids);
+          const extraRounds = draw.slice(0, extra).map(round => round.map(([h, a]) => [a, h]));
+          if (calendarVersion >= 4 && extra < rounds.length && ids.length % 2 === 0) {
+            for (let i = 1; i < extraRounds.length; i += 2) balanceRoundPair(extraRounds[i - 1], extraRounds[i]);
+          }
+          rounds.push(...extraRounds);
         }
         return rounds;
       });
@@ -449,6 +483,74 @@
     if (fresh) Object.assign(club.tactics, AI_STYLES[club.style], {formation:club.tactics.formation,preset:club.style});
   }
   const defaultInstruction = () => ({ movement:'hold', runs:'support', passing:'mixed', pressing:'normal', dribbling:'balanced', shooting:'balanced', crossing:'mixed', marking:'zonal', attackX:null, attackY:null, defendX:null, defendY:null });
+  const ATTACK_PATTERNS = {
+    balanced: {label:'균형 전개', description:'포메이션과 선수별 지시에 따라 패스 길을 찾습니다.'},
+    halfSpace: {label:'하프스페이스 침투', description:'윙어가 중앙과 측면 사이로 파고들어 전진 패스를 받습니다. 윙어가 없으면 중앙 미드필더가 침투합니다.', finish:'하프스페이스 침투 후 슈팅'},
+    underlap: {label:'언더랩', description:'윙어가 폭을 유지하고 풀백이 그 안쪽으로 침투합니다. 윙어가 없으면 윙백이 벌리고 미드필더가 안쪽으로 뜁니다.', finish:'언더랩 패스를 받아 마무리'},
+    switchPlay: {label:'반대 측면 전환', description:'양쪽 측면 선수가 넓게 서서 반대편에서 오는 대각선 패스를 받습니다.', finish:'반대 측면 전환 후 슈팅'},
+    cutback: {label:'골라인 측면 돌파', description:'측면 선수가 골라인 가까이 전진합니다. 기본 마무리는 뒤에서 들어오는 동료에게 주는 컷백입니다.', finish:'컷백을 받아 마무리'},
+    falseNine: {label:'펄스 나인', description:'스트라이커 한 명이 내려와 공을 연결하고 윙어나 짝 공격수가 그 앞 공간으로 침투합니다.', finish:'내려온 스트라이커와 연계 후 슈팅'},
+    deepPivot: {label:'후방 플레이메이커', description:'미드필더 한 명이 센터백 앞에 내려와 첫 패스를 받고 전방을 연결합니다.', finish:'후방 플레이메이커의 전진 패스 후 슈팅'}
+  };
+  const FINAL_BALLS = {
+    balanced:{label:'상황에 맞게',description:'전개 패턴과 선수별 지시에 따라 마지막 패스를 고릅니다.'},
+    cutback:{label:'컷백',description:'골라인 근처에서 뒤로 내주고 중앙의 동료가 마무리합니다.',finish:'컷백을 받아 마무리'},
+    earlyCross:{label:'얼리 크로스',description:'풀백이 골라인에 닿기 전에 크로스를 올려 박스 안 주자의 헤더를 노립니다.',finish:'얼리 크로스에 이은 헤더'},
+    throughBall:{label:'침투 패스',description:'중앙에서 수비 뒷공간을 향해 뛰는 선수에게 전진 패스를 넣습니다.',finish:'수비 뒷공간으로 들어간 패스 후 슈팅'},
+    lateRun:{label:'2선 침투',description:'전방에서 공을 연결하는 동안 중앙 미드필더가 뒤늦게 박스에 들어와 슈팅합니다.',finish:'2선에서 침투해 마무리'}
+  };
+  const TRANSITIONS = {
+    balanced:{label:'균형 유지',description:'기존 압박 강도와 수비 라인에 따라 대응합니다.'},
+    counterpress:{label:'즉시 압박',description:'공 주변을 압박해 짧은 전개를 방해합니다. 압박을 넘기는 긴 패스에 뒷공간을 내줍니다.'},
+    regroup:{label:'대형 복귀',description:'먼저 물러나 뒷공간을 지킵니다. 상대가 짧은 패스로 올라올 시간은 늘어납니다.'}
+  };
+  const TACTICAL_PHASES = {
+    attackPattern:{label:'공격 전개',options:ATTACK_PATTERNS},
+    finalBall:{label:'마무리 방식',options:FINAL_BALLS},
+    transition:{label:'수비 전환',options:TRANSITIONS}
+  };
+  const validPhases = plan => Object.entries(TACTICAL_PHASES).every(([field,{options}]) =>
+    plan?.[field]===undefined || typeof plan[field]==='string' && Object.hasOwn(options,plan[field]));
+  function teamPlan(s, cid) {
+    const club = s.clubs[cid];
+    return cid===0 ? club.tactics : s.coaches?.[club.coachId-1]?.matchPlan ?? club.tactics;
+  }
+  const COACH_FIELD_BY_SLOT = { CB:'marking', LB:'movement', RB:'movement', DM:'passing', CM:'passing', AM:'passing', ST:'shooting' };
+  const COACH_ORDERS = {
+    movement: {
+      hold: { movement:'hold', runs:'hold' },
+      overlap: { movement:'overlap', runs:'forward' },
+      invert: { movement:'invert', runs:'support' }
+    }
+  };
+  for (const field of ['marking','passing','shooting']) {
+    COACH_ORDERS[field] = Object.fromEntries(Object.keys(INSTRUCTIONS[field]).map(value => [value, { [field]:value }]));
+  }
+  function createCoachPlan(coach) {
+    // A legacy coach gets the same plan on every import without advancing the career RNG.
+    const local = { seed:coach.id };
+    for (const char of coach.name) local.seed = Math.imul(local.seed ^ char.charCodeAt(0), 16777619);
+    function pick(options, preferred) {
+      const choices=Object.keys(options);
+      if (preferred) choices.push(preferred,preferred);
+      return choices[Math.floor(rng(local)*choices.length)];
+    }
+    const plan = {};
+    for (const [field,orders] of Object.entries(COACH_ORDERS)) plan[field]=pick(orders);
+    plan.attackPattern=pick(ATTACK_PATTERNS);
+    const build=coach.matchPlan?.attackPattern ?? plan.attackPattern;
+    const preferredBall={balanced:'balanced',halfSpace:'lateRun',underlap:'cutback',switchPlay:'earlyCross',cutback:'cutback',falseNine:'throughBall',deepPivot:'throughBall'}[build];
+    const style=AI_STYLES[coach.style];
+    plan.finalBall=pick(FINAL_BALLS,preferredBall);
+    plan.transition=pick(TRANSITIONS,style.press===2 ? 'counterpress' : style.line<0 ? 'regroup' : 'balanced');
+    return plan;
+  }
+  function slotInstruction(s, cid, slot) {
+    if (cid === 0) return s.instructions?.[slot];
+    const club = s.clubs[cid], field = COACH_FIELD_BY_SLOT[SLOTS[club.tactics.formation][slot]];
+    const plan = s.coaches?.[club.coachId - 1]?.matchPlan;
+    return field && plan ? COACH_ORDERS[field][plan[field]] : undefined;
+  }
   const emptyLeagueStats = () => ({ matches:0, starts:0, minutes:0, goals:0, assists:0, shots:0, onTarget:0, cleanSheets:0 });
   function detail(p) {
     p.position ||= POSITION_GROUPS[p.pos][p.id % POSITION_GROUPS[p.pos].length];
@@ -521,7 +623,7 @@
       const oldCount=s.clubs.length;
       [...s.players,...s.academy,...(s.retiredPlayers||[])].forEach(p=>{if(p.id>oldCount*22)p.youthProduct=true;});
       expandWorld(s);
-      s.fixtures=schedule(s.clubs,s.leagues,s.calendarVersion===2);s.totalWeeks=s.fixtures.length;
+      s.fixtures=schedule(s.clubs,s.leagues,s.calendarVersion);s.totalWeeks=s.fixtures.length;
     }
     s.leagues.forEach(l=>{l.pyramid=4;});
     restoreReserveLinks(s);
@@ -540,6 +642,16 @@
         s.coaches.push(coach); c.coachId=coach.id;
       }
       s.coachCareerVersion=1;
+    }
+    for (const coach of s.coaches) {
+      if (coach.matchPlan === undefined) coach.matchPlan = createCoachPlan(coach);
+      else if (!coach.matchPlan.attackPattern || !coach.matchPlan.finalBall || !coach.matchPlan.transition) {
+        const generated = createCoachPlan(coach);
+        // The original byline pattern already supplies cutbacks without a separate final-ball order.
+        coach.matchPlan.finalBall ??= coach.matchPlan.attackPattern==='cutback' ? 'balanced' : generated.finalBall;
+        coach.matchPlan.attackPattern ??= generated.attackPattern;
+        coach.matchPlan.transition ??= generated.transition;
+      }
     }
     const repairedNames = new Map();
     const repairedText = new Map();
@@ -828,10 +940,10 @@
     const chosenLeague = CLUBS[chosen][4], leagueOrder = [chosenLeague, ...LEAGUES.map((_,i)=>i).filter(i => i !== chosenLeague)];
     const orderedClubs = leagueOrder.flatMap(li => [CLUBS[chosen], ...CLUBS.filter((c, i) => c[4] === li && i !== chosen)].filter(c => c[4] === li));
     const chosenPosition = LEAGUES[CLUBS[chosen][4]].teams.indexOf(CLUBS[chosen][0]);
-    const s = { version: 3, calendarVersion: 2, coachPolicyVersion: 2, seed: seed >>> 0, season: 2026, week: 0, totalWeeks: 0, budget: CLUBS[chosen][5], players: [], clubs: [], leagues: leagueOrder.map(i => ({ ...LEAGUES[i], source: i })), fixtures: [], results: [], news: [], incoming: [], watch: [], transfers: [], loanDecisions: [], coachChanges: [], coachSeasons: [], reserveSeasons: [], transferList: [], lastMatch: null, pending: null, careerSelected: false, training: 'balanced', intensity: 1, staff: { coach: 2, scout: 2, medic: 2 }, facilities: { training: 1, youth: 1 }, confidence: 70, target: chosenPosition < 5 ? 4 : chosenPosition < 13 ? 6 : 9, scouting: [], academy: [], aiAcademy: [], ovrVersion: 2, ledger: [], roles: Array(11).fill('balanced'), captain: null, competitions: [], cupResults: [], honors: [], promotionNews: [], promotionHistory: [], promotionPlayoffs: [], nameState: {} };
+    const s = { version: 3, calendarVersion: CURRENT_CALENDAR, coachPolicyVersion: 2, seed: seed >>> 0, season: 2026, week: 0, totalWeeks: 0, budget: CLUBS[chosen][5], players: [], clubs: [], leagues: leagueOrder.map(i => ({ ...LEAGUES[i], source: i })), fixtures: [], results: [], news: [], incoming: [], watch: [], transfers: [], loanDecisions: [], coachChanges: [], coachSeasons: [], reserveSeasons: [], transferList: [], lastMatch: null, pending: null, careerSelected: false, training: 'balanced', intensity: 1, staff: { coach: 2, scout: 2, medic: 2 }, facilities: { training: 1, youth: 1 }, confidence: 70, target: chosenPosition < 5 ? 4 : chosenPosition < 13 ? 6 : 9, scouting: [], academy: [], aiAcademy: [], ovrVersion: 2, ledger: [], roles: Array(11).fill('balanced'), captain: null, competitions: [], cupResults: [], honors: [], promotionNews: [], promotionHistory: [], promotionPlayoffs: [], nameState: {} };
     s.clubs = orderedClubs.map(([name, short, color, stadium, origin], i) => ({ id: i, name, short, color, stadium, origin, league: leagueOrder.indexOf(origin), pts: 0, gf: 0, ga: 0, played: 0, wins: 0, draws: 0, losses: 0, form: [], tactics: { formation: i % 2 ? '4-4-2' : '4-3-3', mentality: 0, press: i % 3, tempo: 1, width: 1, line: 0, passing: 1, focus: 0 }, lineup: [] }));
     s.clubs.forEach(c => applyAIStyle(c, true));
-    s.fixtures = schedule(s.clubs, s.leagues, true); s.totalWeeks = s.fixtures.length;
+    s.fixtures = schedule(s.clubs, s.leagues, s.calendarVersion); s.totalWeeks = s.fixtures.length;
     const positions = ['GK', 'GK', 'GK', ...Array(7).fill('DF'), ...Array(7).fill('MF'), ...Array(5).fill('FW')];
     for (let c = 0; c < CLUBS.length; c++) positions.forEach((pos, i) => {
       const originLeague = LEAGUES[s.clubs[c].origin], originPosition = originLeague.teams.indexOf(s.clubs[c].name);
@@ -916,6 +1028,7 @@
   function setTactics(s, field, v) {
     const t = s.clubs[0].tactics;
     if (field === 'formation' && FORMATIONS[v] && !s.pending) { t.formation = v; delete t.preset; s.clubs[0].lineup = autoLineup(s); s.roles = Array(11).fill('balanced'); }
+    else if (Object.hasOwn(TACTICAL_PHASES,field) && typeof v==='string' && Object.hasOwn(TACTICAL_PHASES[field].options,v)) t[field]=v;
     else if (['mentality', 'press', 'tempo', 'width', 'line', 'passing', 'focus'].includes(field) && Number.isInteger(Number(v)) && Number(v) >= (['mentality', 'line'].includes(field) ? -1 : 0) && Number(v) <= (['mentality', 'line'].includes(field) ? 1 : 2)) { t[field] = Number(v); delete t.preset; }
   }
   function applyTacticPreset(s, key) {
@@ -1262,7 +1375,7 @@
     const ps = c.lineup.map(id => player(s, id));
     let attack = 0, defense = 0, control = 0;
     ps.forEach((p, i) => {
-      const d = detail(p).attributes, instruction = cid === 0 ? s.instructions?.[i] : null;
+      const d = detail(p).attributes, instruction = slotInstruction(s,cid,i);
       const personalEffort = instruction?.pressing === 'intense' ? 1.25 : instruction?.pressing === 'contain' ? .9 : 1;
       const fatigue = s.pending && [s.pending.half.h,s.pending.half.a].includes(cid) ? Math.max(0,(s.pending.minute || 0)-(s.pending.enteredAt?.[p.id]||0)) * (t.press + 1) * .055 * personalEffort * (1.5 - d.stamina / 100) : 0;
       const fit = (.65 + Math.max(30,p.fitness-fatigue) * .0035) * (.9 + p.morale * .0013), match = suitability(p, SLOTS[t.formation][i]);
@@ -1298,26 +1411,75 @@
     let choice=rng(s)*total;
     return ps.find((_,i)=>(choice-=weights[i])<=0)||ps[ps.length-1];
   }
+  function patternPass(pattern, from, to) {
+    const lane = Math.abs(to.y-50), advance = to.x-from.x;
+    switch (pattern) {
+      case 'halfSpace': return to.x>=64 && lane>=12 && lane<=26 && advance>4;
+      case 'underlap': return Math.abs(from.y-50)>26 && (from.y-50)*(to.y-50)>0 && lane>=12 && lane<=26 && to.x>=62 && advance>3;
+      case 'switchPlay': return Math.abs(from.y-50)>25 && lane>26 && Math.abs(from.y-to.y)>52;
+      case 'cutback': return from.x>=77 && Math.abs(from.y-50)>25 && lane<24 && to.x>=62 && advance < -2;
+      case 'falseNine': return to.linkStriker && advance>0 || from.linkStriker && advance>10;
+      case 'deepPivot': return to.pivot && from.x<to.x || from.pivot && advance>10;
+      default: return false;
+    }
+  }
+  function finalTarget(delivery, to) {
+    const central=Math.abs(to.y-50)<25;
+    switch (delivery) {
+      case 'cutback': return central && to.x>=67 && to.x<86;
+      case 'earlyCross': return central && to.x>=78;
+      case 'throughBall': return central && to.x>=82;
+      case 'lateRun': return (to.role==='CM' || to.role==='AM') && central && to.x>=69;
+      default: return false;
+    }
+  }
+  function deliveryPass(delivery, from, to) {
+    if (!finalTarget(delivery,to)) return false;
+    switch (delivery) {
+      case 'cutback': return patternPass('cutback',from,to);
+      case 'earlyCross': return Math.abs(from.y-50)>25 && from.x>=45 && from.x<76 && to.x-from.x>8;
+      case 'throughBall': return Math.abs(from.y-50)<30 && to.x-from.x>13;
+      case 'lateRun': return from.x>=60 && (from.x>to.x || Math.abs(from.y-to.y)>18);
+    }
+  }
   function simulate(s, h, a, period = 1, offset = 0, neutral = false, score = [0, 0]) {
     const hs=strength(s,h), as=strength(s,a), ht=s.clubs[h].tactics, at=s.clubs[a].tactics;
-    const opportunity = (team, opponent, tactic, opposingTactic, home) => {
+    const opportunity = (team, opponent, tactic, opposingTactic, response, home) => {
       const territory = clamp((team.control-opponent.control)*.008,-.34,.34);
       const transition = opposingTactic.line===1 && tactic.passing===2 ? .12 : 0;
-      return clamp(1.42+(team.attack-opponent.defense)*.033+territory+transition+(home&&!neutral?.2:0),.3,3.8);
+      const outlet = tactic.passing-1; // Short buildup meets pressure; direct play can bypass it.
+      const space = response==='counterpress' ? .12*outlet : response==='regroup' ? -.12*outlet : 0;
+      return clamp(1.42+(team.attack-opponent.defense)*.033+territory+transition+space+(home&&!neutral?.2:0),.3,3.8);
     };
-    const expectations=[opportunity(hs,as,ht,at,true),opportunity(as,hs,at,ht,false)];
+    const expectations=[opportunity(hs,as,ht,at,teamPlan(s,a).transition,true),opportunity(as,hs,at,ht,teamPlan(s,h).transition,false)];
     const late = clamp((offset + period * 45 - 55) / 35, 0, 1);
     for (let side = 0; side < 2; side++) {
       const gap = score[1-side] - score[side];
       expectations[side] *= gap > 0 ? 1 + Math.min(2,gap) * .15 * late : gap < 0 ? 1 - Math.min(2,-gap) * .08 * late : 1;
     }
     const events=[], shots=[0,0], onTarget=[0,0], goals=[0,0], xg=[0,0], playerStats={};
-    const instruction=p=>p.club===0?s.instructions?.[s.clubs[0].lineup.indexOf(p.id)]:null;
-    for(const cid of [h,a])for(const id of s.clubs[cid].lineup)playerStats[id]={minutes:Math.round(90*period),starts:offset===0?1:0,goals:0,assists:0,shots:0,onTarget:0};
+    const orders = new Map(), positions = new Map(), finishingPositions = new Map();
+    for (const cid of [h,a]) {
+      const club=s.clubs[cid], slots=SLOTS[club.tactics.formation], strikerSlot=slots.indexOf('ST'), pivot=pivotSlot(slots);
+      const finalBall=teamPlan(s,cid).finalBall ?? 'balanced';
+      for (const [slot,id] of club.lineup.entries()) {
+        orders.set(id,slotInstruction(s,cid,slot));
+        const position=tacticalPosition(s,cid,slot,'attack');
+        position.linkStriker = slot===strikerSlot;
+        position.pivot = slot===pivot;
+        positions.set(id,position);
+        const finish=finalBall==='balanced' ? position : tacticalPosition(s,cid,slot,'finish');
+        finish.role=slots[slot];
+        finishingPositions.set(id,finish);
+        playerStats[id]={minutes:Math.round(90*period),starts:offset===0?1:0,goals:0,assists:0,shots:0,onTarget:0};
+      }
+    }
+    const instruction = p => orders.get(p.id);
+    const location = p => finishingPositions.get(p.id);
     let lastAction;
     [h,a].forEach((cid,side)=>{
       const pool=s.clubs[cid].lineup.map(id=>player(s,id)).filter(p=>p.pos!=='GK');
-      const location=p=>tacticalPosition(s,cid,s.clubs[cid].lineup.indexOf(p.id),'attack');
+      const plan=teamPlan(s,cid), pattern=plan.attackPattern, finalBall=plan.finalBall ?? 'balanced';
       const defenders=s.clubs[cid===h?a:h].lineup.slice(1).map((id,i)=>({p:player(s,id),pos:tacticalPosition(s,cid===h?a:h,i+1,'defend')}));
       const keeper = detail(player(s,s.clubs[cid===h?a:h].lineup[0])).attributes;
       const volume=pool.reduce((n,p)=>n+(instruction(p)?.shooting==='often'?1.25:instruction(p)?.shooting==='patient'?.8:1),0)/pool.length;
@@ -1325,19 +1487,36 @@
       for(let i=0;i<shots[side];i++){
         // About one shot in eight is a set piece struck by the side's best kicker; shots from outside the box lean on kicking.
         const setPiece=rng(s)<.12, kicker=pool.reduce((best,p)=>detail(p).attributes.kicking>detail(best).attributes.kicking?p:best,pool[0]);
-        const scorer=setPiece?kicker:weightedPlayer(s,pool,p=>(p.pos==='FW'?5:p.pos==='MF'?2:1)*(detail(p).attributes.finishing/60)*(.5+location(p).x/100)*(s.clubs[cid].tactics.focus===1&&Math.abs(location(p).y-50)>25?1.3:s.clubs[cid].tactics.focus===2&&Math.abs(location(p).y-50)<25?1.3:1)*(instruction(p)?.shooting==='often'?1.5:instruction(p)?.shooting==='patient'?.7:1));
+        const scorer=setPiece?kicker:weightedPlayer(s,pool,p=>{
+          const at=location(p), skills=detail(p).attributes, target=finalTarget(finalBall,at);
+          const focus=s.clubs[cid].tactics.focus, lane=Math.abs(at.y-50), shooting=instruction(p)?.shooting;
+          const skill=finalBall==='earlyCross' && target ? skills.heading : skills.finishing;
+          const preferredLane=focus===1 && lane>25 || focus===2 && lane<25;
+          return (p.pos==='FW'?5:p.pos==='MF'?2:1)*(skill/60)*(.5+at.x/100)*(preferredLane?1.3:1)
+            *(shooting==='often'?1.5:shooting==='patient'?.7:1)*(target?1.6:1);
+        });
         const ins=instruction(scorer), shotPosition=location(scorer), skills=detail(scorer).attributes;
-        const longRange=!setPiece&&shotPosition.x<82, fin=setPiece?skills.kicking:longRange?Math.round(skills.finishing*.4+skills.kicking*.6):skills.finishing;
+        const longRange=!setPiece&&shotPosition.x<82;
         const pressure=defenders.reduce((n,d)=>n+Math.max(0,1-Math.hypot(shotPosition.x-(100-d.pos.x),shotPosition.y-(100-d.pos.y))/22)*detail(d.p).attributes.marking/100,0);
-        const passer=weightedPlayer(s,pool.filter(p=>p!==scorer),p=>(detail(p).attributes.passing+detail(p).attributes.vision+(instruction(p)?.dribbling==='safe'?20:0))*(1-Math.min(.6,Math.hypot(location(p).x-shotPosition.x,location(p).y-shotPosition.y)/180)));
-        const cross=Math.abs(location(passer).y-50)>22?instruction(passer)?.crossing:null;
+        const passer=weightedPlayer(s,pool.filter(p=>p!==scorer),p=>{
+          const origin=location(p);
+          const distance=Math.hypot(origin.x-shotPosition.x,origin.y-shotPosition.y);
+          const passing=detail(p).attributes.passing+detail(p).attributes.vision+(instruction(p)?.dribbling==='safe'?20:0);
+          const route=finalBall==='balanced' ? patternPass(pattern,origin,shotPosition) : deliveryPass(finalBall,origin,shotPosition);
+          return passing*(1-Math.min(.6,distance/180))*(!setPiece && route?2:1);
+        });
+        const delivered=!setPiece && deliveryPass(finalBall,location(passer),shotPosition);
+        const header=delivered && finalBall==='earlyCross';
+        const fin=header?skills.heading:setPiece?skills.kicking:longRange?Math.round(skills.finishing*.4+skills.kicking*.6):skills.finishing;
+        const cross=header?'high':Math.abs(location(passer).y-50)>22?instruction(passer)?.crossing:null;
         const chance=clamp(.19+clamp((.6-pressure)*.035,-.04,.03)+(fin-70)/600+(shotPosition.x-75)*.0012-Math.abs(shotPosition.y-50)*.0004+(70-(keeper.reflexes+keeper.handling)/2)/800+(ins?.shooting==='patient'?.035:ins?.shooting==='often'?-.03:0)+(cross==='high'?(scorer.attributes.heading-65)/800:cross==='low'?(fin-65)/900:0),.05,.38);
         const target=rng(s)<.38+(fin-65)/400, goal=target&&rng(s)<chance/(.38+(fin-65)/400);
         const minute=offset+1+Math.floor(rng(s)*90*period);
         playerStats[scorer.id].shots++;playerStats[scorer.id].onTarget+=+target;onTarget[side]+=+target;xg[side]+=chance;
         const assisted=goal&&!setPiece&&rng(s)<.78;
         if(goal){goals[side]++;playerStats[scorer.id].goals++;if(assisted)playerStats[passer.id].assists++;
-          events.push({minute,club:cid,player:scorer.id,kind:'goal',name:scorer.name,assist:assisted?passer.id:null,assistName:assisted?passer.name:'',text:setPiece?'프리킥 직접 슈팅':longRange?'중거리 감아차기':ins?.dribbling==='takeOn'?'돌파 후 마무리':cross==='high'?'높은 크로스에 이은 마무리':cross==='low'?'낮은 크로스를 받아 슈팅':ins?.shooting==='patient'?'박스 안 기회를 기다린 마무리':'패스 연결 후 슈팅'});
+          const finish=assisted && (delivered ? FINAL_BALLS[finalBall].finish : finalBall==='balanced' && patternPass(pattern,location(passer),shotPosition) && ATTACK_PATTERNS[pattern].finish);
+          events.push({minute,club:cid,player:scorer.id,kind:'goal',name:scorer.name,assist:assisted?passer.id:null,assistName:assisted?passer.name:'',text:finish || (setPiece?'프리킥 직접 슈팅':longRange?'중거리 감아차기':ins?.dribbling==='takeOn'?'돌파 후 마무리':cross==='high'?'높은 크로스에 이은 마무리':cross==='low'?'낮은 크로스를 받아 슈팅':ins?.shooting==='patient'?'박스 안 기회를 기다린 마무리':'패스 연결 후 슈팅')});
         }
         lastAction={club:cid,player:scorer.id,receiver:null,type:goal?'goal':'shot'};
       }
@@ -1345,7 +1524,8 @@
     const possession=Math.round(clamp(50+(hs.control-as.control)*.7,28,72));
     if(!lastAction){const cid=rng(s)<possession/100?h:a, pool=s.clubs[cid].lineup.map(id=>player(s,id));
       const p=weightedPlayer(s,pool,p=>p.pos==='GK'?5:detail(p).attributes.passing);
-      const receiver=weightedPlayer(s,pool.filter(q=>q!==p),q=>q.pos==='GK'?5:detail(q).attributes.positioning);
+      const pattern=teamPlan(s,cid).attackPattern;
+      const receiver=weightedPlayer(s,pool.filter(q=>q!==p),q=>(q.pos==='GK'?5:detail(q).attributes.positioning)*(patternPass(pattern,positions.get(p.id),positions.get(q.id))?2:1));
       lastAction={club:cid,player:p.id,receiver:receiver.id,type:instruction(p)?.dribbling==='takeOn'?'carry':'pass'};
     }
     events.sort((x,y)=>x.minute-y.minute);
@@ -1373,7 +1553,7 @@
         }
         callUp.minutes+=record.minutes;
       }
-      if ((p.youthProduct || p.loan?.owner===0) && p.age<=23 && Math.floor(stats.minutes/360)>Math.floor(minutesBefore/360)) {
+      if (p.age<=23 && Math.floor(stats.minutes/360)>Math.floor(minutesBefore/360)) {
         const before=ovr(p);
         if (before<p.potential) {
           develop(p,p.pos==='GK'||p.pos==='DF'?'def':p.pos==='MF'?'tech':'atk',1);
@@ -1389,13 +1569,14 @@
       c.wins += +won; c.draws += +draw; c.losses += +(!won && !draw);
       c.form.push(won ? 'W' : draw ? 'D' : 'L'); c.form = c.form.slice(-5);
       const participants = m.playerStats ? Object.keys(m.playerStats).filter(id=>m.playerStats[id].minutes>0).map(Number) : cid === 0 && s.pending ? [...new Set([...s.pending.startLineup, ...c.lineup])] : c.lineup;
+      const matchLoad = 17 + (2 * c.tactics.press + c.tactics.tempo) / 3;
       squads[cid].forEach(p => {
         const played = participants.includes(p.id);
         p.banned = Math.max(0, p.banned - 1);
         if (played) {
           p.injury = Math.max(0, p.injury - 1);
           const minutes = m.playerStats?.[p.id]?.minutes ?? 90;
-          p.fitness = clamp(p.fitness + 10 - (12 + c.tactics.press * 4 + c.tactics.tempo * 2 + Math.floor(rng(s) * 4)) * minutes / 90 - ageWear(p), 35, 100);
+          p.fitness = clamp(p.fitness + 10 - (matchLoad + Math.floor(rng(s) * 4)) * minutes / 90 - ageWear(p), 35, 100);
         } else recoverPlayer(p);
         p.morale = clamp(p.morale + (won ? 3 : draw ? 0 : -3) + (p.promised === 'key' && !played ? -5 : played ? 1 : 0), 20, 100);
         if (played) {
@@ -1450,21 +1631,95 @@
     if (!s.instructions) upgradeSave(s);
     s.instructions[slot][field] = value; return true;
   }
+  const pivotSlot = slots => slots.includes('DM') ? slots.indexOf('DM') : slots.indexOf('CM');
+  function patternAnchor(pattern, slots, slot) {
+    const role = slots[slot], winger = role==='LW' || role==='RW', fullback = role==='LB' || role==='RB';
+    const hasWingers = slots.includes('LW'), widePlayer = hasWingers ? winger : fullback;
+    const insideRunner = hasWingers ? fullback : role==='CM' || role==='AM';
+    const left = role==='LW' || role==='LB' || role==='CM' && slot===slots.indexOf('CM');
+    const inside = left ? 30 : 70, outside = left ? 10 : 90;
+    switch (pattern) {
+      case 'halfSpace':
+        if (hasWingers ? winger : insideRunner) return [77,inside];
+        break;
+      case 'underlap':
+        if (widePlayer) return [62,outside];
+        if (insideRunner) return [77,inside];
+        break;
+      case 'switchPlay':
+        if (widePlayer) return [hasWingers ? 70 : 59,outside];
+        break;
+      case 'cutback':
+        if (widePlayer) return [92,outside];
+        if (role==='CM' || role==='AM') return [70,left ? 41 : 59];
+        break;
+      case 'falseNine':
+        if (slot===slots.indexOf('ST')) return [59,50];
+        if (winger || role==='ST') return [88,role==='ST' ? 54 : inside];
+        break;
+      case 'deepPivot':
+        if (slot===pivotSlot(slots)) return [34,50];
+        if (role==='CB' && (slot===slots.indexOf('CB') || slot===slots.lastIndexOf('CB'))) return [23,slot===slots.indexOf('CB') ? 28 : 72];
+        break;
+    }
+  }
+  function finishingAnchor(delivery, pattern, slots, slot) {
+    const role=slots[slot], winger=role==='LW' || role==='RW', fullback=role==='LB' || role==='RB';
+    const left=role==='LW' || role==='LB' || role==='CM' && slot===slots.indexOf('CM');
+    const wide=left ? 10 : 90, inside=left ? 36 : 64;
+    const firstStriker=slots.indexOf('ST'), paired=firstStriker!==slots.lastIndexOf('ST');
+    const runner=pattern==='falseNine' ? winger || role==='ST' && slot!==firstStriker : role==='ST';
+    const runLane=winger ? inside : !paired ? 50 : slot===firstStriker ? 41 : 59;
+    switch (delivery) {
+      case 'cutback':
+        if ((pattern==='halfSpace' || !slots.includes('LW')) ? fullback : winger) return [93,wide];
+        if (role==='CM' || role==='AM') return [72,left ? 42 : 58];
+        break;
+      case 'earlyCross':
+        if (fullback) return [62,wide];
+        if (runner) return [86,runLane];
+        break;
+      case 'throughBall':
+        if (runner) return [90,runLane];
+        break;
+      case 'lateRun':
+        if ((role==='CM' || role==='AM') && !(pattern==='deepPivot' && slot===pivotSlot(slots) && slots.includes('AM'))) return [80,left ? 40 : 60];
+        break;
+    }
+  }
   function tacticalPosition(s, cid, slot, phase='attack') {
     const slots=SLOTS[s.clubs[cid].tactics.formation], pos=slots[slot];
     const n=slots.slice(0,slot).filter(x=>x===pos).length, count=slots.filter(x=>x===pos).length;
     let x=({GK:7,CB:25,LB:29,RB:29,DM:40,CM:50,AM:64,LW:70,RW:70,ST:80})[pos];
     let y=['LB','LW'].includes(pos)?15:['RB','RW'].includes(pos)?85:50+(n-(count-1)/2)*20;
-    const ins=cid===0?s.instructions?.[slot]:null;
-    if(phase==='attack') {
+    const ins=slotInstruction(s,cid,slot);
+    const plan=teamPlan(s,cid);
+    if(phase!=='defend') {
       if(ins?.movement==='invert'){y=50+(y-50)*.3;x+=9;}
       if(ins?.movement==='overlap'){y=y<50?7:93;x+=12;}
       if(ins?.movement==='channel'){y=y<50?32:68;x+=10;}
       x+=ins?.runs==='forward'?12:ins?.runs==='hold'?-6:0;
-    } else {x-=pos==='GK'?0:10; if(ins?.marking==='cover')x-=6;}
+      const pattern=plan.attackPattern ?? 'balanced';
+      const anchor=pattern!=='balanced' && patternAnchor(pattern,slots,slot);
+      if (anchor) {
+        // The team run shapes the lane; individual movement and explicit targets still matter.
+        x += (anchor[0]-x)*.85;
+        y += (anchor[1]-y)*.85;
+      }
+      if (phase==='finish' && plan.finalBall && plan.finalBall!=='balanced') {
+        const target=finishingAnchor(plan.finalBall,pattern,slots,slot);
+        if (target) {x+=(target[0]-x)*.9; y+=(target[1]-y)*.9;}
+      }
+    } else {
+      x-=pos==='GK'?0:10;
+      if(ins?.marking==='cover')x-=6;
+      if(pos!=='GK' && plan.transition==='counterpress') x+=5;
+      if(pos!=='GK' && plan.transition==='regroup') {x-=5; y=50+(y-50)*.9;}
+    }
     y=50+(y-50)*(1+(s.clubs[cid].tactics.width-1)*.2);
     x+=s.clubs[cid].tactics.line*3;
-    return {x:clamp(ins?.[phase+'X']??x,5,95),y:clamp(ins?.[phase+'Y']??y,5,95)};
+    const targetPhase=phase==='finish'?'attack':phase;
+    return {x:clamp(ins?.[targetPhase+'X']??x,5,95),y:clamp(ins?.[targetPhase+'Y']??y,5,95)};
   }
   function matchPositions(s, clock = s.pending?.minute || 0) {
     if (!s.pending) return [];
@@ -1541,8 +1796,11 @@
       p.fitness = clamp(p.fitness - intensity * 2 + (own && s.training === 'fitness' ? 4 : 0), 35, 100);
       // Growth slows near the ceiling and at elite levels, so high potential is not a guaranteed outcome.
       const rating = ovr(p), headroom = Math.min(1, (p.potential - rating) / 8);
-      const chance = (.04 + coach * .012 + level * .015 + intensity * .025) * (p.age <= 23 ? 1 : p.age <= 29 ? .7 : p.age <= 31 ? .2 : p.age <= 34 ? .08 : 0) * (rating >= 90 ? .15 : rating >= 85 ? .3 : rating >= 80 ? .6 : 1) * headroom;
-      if (ovr(p) < p.potential && rng(s) < chance) {
+      const ageFactor = p.age <= 21 ? 1.25 : p.age <= 23 ? 1 : p.age <= 29 ? .7 : p.age <= 31 ? .2 : p.age <= 34 ? .08 : 0;
+      const eliteFactor = rating >= 90 ? .15 : rating >= 85 ? .3 : rating >= 80 ? .6 : 1;
+      const ratingFactor = p.age <= 23 ? (1 + eliteFactor) / 2 : eliteFactor;
+      const chance = (.04 + coach * .012 + level * .015 + intensity * .025) * ageFactor * ratingFactor * headroom;
+      if (rating < p.potential && rng(s) < chance) {
         const stat = own && focus || ['atk', 'def', 'tech', 'pace'][Math.floor(rng(s) * 4)];
         develop(p, stat, 1);
         const development=s.clubs[p.club].development;
@@ -1614,11 +1872,25 @@
       while (ovr(p) > p.potential && p[stat] > 40) develop(p,stat,-1);
     }
   }
+  // Age is the age at the start of the new season. More runway gives young players a faster early curve.
+  function youthSeasonGain(p) {
+    const room = p.potential - ovr(p);
+    if (p.age <= 21 && room >= 18) return 3;
+    if (p.age <= 23 && room >= 10) return 2;
+    return room >= 3 ? 1 : 0;
+  }
+  function advanceAcademyPlayer(s, p) {
+    const gain = youthSeasonGain(p);
+    for (const stat of ['atk','def','tech','pace']) {
+      if (ovr(p) < p.potential) develop(p,stat,gain || 1);
+    }
+    p.contract = Math.max(p.contract,s.season+1);
+  }
   function agePlayer(p) {
     const loss = agingLoss(p), physical = detail(p).attributes;
     const before = Object.fromEntries(['acceleration','stamina','strength','reflexes'].map(k => [k,physical[k]]));
     // The season bonus stops a few points short of the ceiling; weekly training covers the last steps.
-    const growth = p.age <= 24 && ovr(p) <= p.potential - 3 ? 1 : 0;
+    const growth = p.age <= 24 ? youthSeasonGain(p) : 0;
     for (const stat of ['atk','def','tech','pace']) develop(p,stat,growth-loss[stat]);
     if (loss.physical) for (const key of Object.keys(before)) physical[key] = clamp(before[key]-loss.physical,1,MAX_OVR);
   }
@@ -2486,7 +2758,7 @@
     const grant = boardGrant(s);
     const finishedSeason = s.season;
     const offseasonWeeks = 52 - s.totalWeeks - (s.summerWeek || 0);
-    s.season++; s.week = 0; s.weekSlot = 0; s.calendarVersion = 2; s.summerWeek = 0; transact(s, grant, '새 시즌 구단 지원금'); chargeAIOperatingCosts(s); fundReserves(s); s.results = []; s.lastMatch = null;
+    s.season++; s.week = 0; s.weekSlot = 0; s.calendarVersion = CURRENT_CALENDAR; s.summerWeek = 0; transact(s, grant, '새 시즌 구단 지원금'); chargeAIOperatingCosts(s); fundReserves(s); s.results = []; s.lastMatch = null;
     reviewDirectors(s,directorContexts,squads);
     const finishedTiers=new Map(directorContexts.map(c=>[c.club,c.oldTier]));
     yield '감독 인사와 선수 계약·임대 복귀를 처리하고 있습니다.';
@@ -2505,7 +2777,10 @@
       const squadStats=Object.fromEntries(['passing','vision','stamina','acceleration'].map(key=>[key,round(top.reduce((n,p)=>n+detail(p).attributes[key],0)/Math.max(1,top.length))]));
       s.coachChanges ||= [];
       previousCoach.career.at(-1).to=finishedSeason;
-      if(!chosen.id){chosen.id=s.coaches.length+1;s.coaches.push({id:chosen.id,name:chosen.name,style:chosen.style,ability:chosen.ability,career:[]});}
+      if(!chosen.id){
+        chosen.id=s.coaches.length+1;
+        s.coaches.push({id:chosen.id,name:chosen.name,style:chosen.style,ability:chosen.ability,matchPlan:createCoachPlan(chosen),career:[]});
+      }
       const nextCoach=s.coaches[chosen.id-1];nextCoach.career.push({club:club.id,from:s.season,played:0,points:0,bestRank:null});
       spendTransferBudget(s,club.id,chosen.fee);
       s.coachChanges.push({club:club.id,season:s.season,leagueSize:size,rank,expectedRank,previousCoach:previousCoach.id,newCoach:nextCoach.id,fee:chosen.fee,previousStyle,newStyle:chosen.style,clubStyle:club.style,directorId:club.directorId,reason:severe?'severe_underperformance':'consecutive_underperformance',squadOvr:round(top.reduce((n,p)=>n+ovr(p),0)/Math.max(1,top.length)),squadStats,candidates:candidates.slice(0,3).map(({name,style,ability,fee,score,squadFit,coverage,performance})=>({name,style,ability,fee,score,squadFit,coverage,performance}))});
@@ -2520,7 +2795,7 @@
     s.academy.forEach(p => {
       p.age++;
       if(p.age>23)releaseYouth(p);
-      else { for(const stat of ['atk','def','tech','pace']) if(ovr(p)<p.potential)develop(p,stat,1); p.contract=Math.max(p.contract,s.season+1); }
+      else advanceAcademyPlayer(s,p);
     });
     s.academy=s.academy.filter(p=>p.club===-2);
     s.clubs.forEach(c => { Object.assign(c, { pts: 0, gf: 0, ga: 0, played: 0, wins: 0, draws: 0, losses: 0, form: [] }); });
@@ -2577,7 +2852,7 @@
     for (const p of s.aiAcademy || []) {
       p.age++;
       if (p.age > 23) graduates.push(p);
-      else { for (const stat of ['atk','def','tech','pace']) if (ovr(p) < p.potential) develop(p,stat,1); p.contract = Math.max(p.contract, s.season+1); }
+      else advanceAcademyPlayer(s,p);
     }
     leaveAIAcademy(s, [], graduates);
     expandWorld(s);
@@ -2589,7 +2864,7 @@
     }
     s.news.unshift({ title: `${s.season} 시즌 개막`, text: `이적시장 재개장 · 지원금 ${grant}억 원 · 성장, 노화, 계약 만료, 임대 복귀 반영`, type: 'club', week: 0 });
     yield '새 시즌의 리그와 컵 일정을 편성하고 있습니다.';
-    youthIntake(s); s.fixtures = schedule(s.clubs, s.leagues, true); s.totalWeeks = s.fixtures.length; initCompetitions(s, qualification, lowerQualification);
+    youthIntake(s); s.fixtures = schedule(s.clubs, s.leagues, s.calendarVersion); s.totalWeeks = s.fixtures.length; initCompetitions(s, qualification, lowerQualification);
     yield '유소년을 선발하고 구단별 선수단을 구성하고 있습니다.';
     manageAIFacilities(s); worldYouthIntake(s); refreshReserveSquads(s);
     yield '개막전 라인업과 시즌 목표를 정하고 있습니다.';
@@ -2620,6 +2895,13 @@
     while (entries.length < size) entries.push(null);
     return Array.from({ length: size / 2 }, (_, i) => [entries[i], entries[size - 1 - i]]);
   }
+  function cupGroups(participants, count) {
+    const groups = Array.from({ length: count }, () => []);
+    participants.forEach((id, index) => {
+      groups[index % count].push({ id, pts: 0, gf: 0, ga: 0, played: 0 });
+    });
+    return groups;
+  }
   function lowerQualifiers(s, historical = false) {
     return s.leagues.flatMap((league, li) => {
       if (league.tier < 3) return [];
@@ -2648,7 +2930,7 @@
       if (league.tier < 3) continue;
       const participants=shuffle(s,s.clubs.filter(c=>c.league===li).map(c=>c.id));
       const count=2**Math.max(1,Math.ceil(Math.log2(Math.ceil(participants.length/4))));
-      const groups=Array.from({length:count},(_,i)=>participants.filter((_,j)=>j%count===i).map(id=>({id,pts:0,gf:0,ga:0,played:0})));
+      const groups=cupGroups(participants,count);
       const groupRounds=lowerGroupRounds(groups), qualifierSlots=groups.map(()=>2);
       const cup={id:`lower-cup-${li}`,name:`${league.name} 컵`,kind:'lower-cup',formatVersion:2,tier:league.tier,phase:'groups',country:league.country,participants,groups,groupRounds,qualifierSlots,weeks:weeks.slice(0,6+Math.log2(count*2)),round:0,nextWeek:weeks[0],next:groupRounds[0],results:[],winner:null};
       s.competitions.push(cup);
@@ -2660,8 +2942,8 @@
       for(const flags of zones)for(const tier of [3,4]){
         const ids=shuffle(s,entries.filter(q=>flags.includes(q.flag)&&q.tier===tier).map(q=>q.club));
         const count=ids.length>4?2:1;
-        for(let i=0;i<count;i++){
-          groups.push(ids.filter((_,j)=>j%count===i).map(id=>({id,pts:0,gf:0,ga:0,played:0})));
+        for(const group of cupGroups(ids,count)){
+          groups.push(group);
           qualifierSlots.push(count===1?2:1);
         }
       }
@@ -2684,74 +2966,63 @@
     const asia = asianOrder(s).slice(0, 12);
     return [...euro, ...southAmerica, ...asia];
   }
+  function domesticKnockoutCup(s, { id, name, kind, country }, participants, firstWeek) {
+    const rounds = Math.ceil(Math.log2(Math.max(2, participants.length)));
+    const lastWeek = Math.max(firstWeek, s.totalWeeks - 1);
+    const weeks = Array.from({ length: rounds }, (_, round) => Math.min(firstWeek + round * 4, lastWeek));
+    return {
+      id, name, kind, phase: 'knockout', country, participants, weeks, round: 0,
+      nextWeek: weeks[0], next: cupPairs(s, participants), results: [], winner: null, groups: []
+    };
+  }
+  function internationalGroupCup({ id, name, kind, country }, participants, weeks = [1, 3, 5, 7, 9, 11, 13, 16, 19, 22]) {
+    const groups = cupGroups(participants, 8);
+    const firstLeg = [[[0, 3], [1, 2]], [[0, 2], [3, 1]], [[0, 1], [2, 3]]];
+    const returnLeg = firstLeg.map(round => round.map(([home, away]) => [away, home]));
+    const groupRounds = [...firstLeg, ...returnLeg].map(round =>
+      groups.flatMap(group => round.map(([home, away]) => [group[home].id, group[away].id]))
+    );
+    return {
+      id, name, kind, phase: 'groups', country, participants, groups, groupRounds, weeks, round: 0,
+      nextWeek: weeks[0], next: groupRounds[0], results: [], winner: null
+    };
+  }
   function initCompetitions(s, qualified = europeanOrder(s), lowerQualified = lowerQualifiers(s)) {
     s.cupPlan ||= { rotation: false, approach: 'same' };
     s.cupResults = [];
     const prevHonors = s.honors || [];
 
-    // 1-1. 국내 FA 컵 (23개국)
     s.competitions = [...new Set(s.leagues.map(l => l.country))].map((country, i) => {
-      const league = s.leagues.find(l => l.country === country), participants = s.clubs.filter(c => s.leagues[c.league].country === country).map(c => c.id);
-      const rounds = Math.ceil(Math.log2(Math.max(2, participants.length))), weeks = Array.from({ length: rounds }, (_, i) => Math.min(3 + i * 4, Math.max(3, s.totalWeeks - 1)));
-      return { id: `cup-${i}`, name: `${league.nation} FA 컵`, kind: 'domestic', phase: 'knockout', country, participants, weeks, round: 0, nextWeek: weeks[0], next: cupPairs(s, participants), results: [], winner: null, groups: [] };
+      const league = s.leagues.find(l => l.country === country);
+      const participants = s.clubs.filter(c => s.leagues[c.league].country === country).map(c => c.id);
+      return domesticKnockoutCup(s, { id: `cup-${i}`, name: `${league.nation} FA 컵`, kind: 'domestic', country }, participants, 3);
     });
 
-    // 1-2. 각 리그 전용 토너먼트 컵 (23개국 1부 리그 구단 전용)
     const tier1Leagues = s.leagues.filter(l => l.tier === 1);
     tier1Leagues.forEach((l, i) => {
       const li = s.leagues.indexOf(l);
       const participants = s.clubs.filter(c => c.league === li).map(c => c.id);
-      const rounds = Math.ceil(Math.log2(Math.max(2, participants.length)));
-      const weeks = Array.from({ length: rounds }, (_, k) => Math.min(2 + k * 4, Math.max(2, s.totalWeeks - 1)));
-      s.competitions.push({
-        id: `league-cup-${i}`,
-        name: `${l.name} 리그 컵`,
-        kind: 'league-cup',
-        phase: 'knockout',
-        country: l.country,
-        participants,
-        weeks,
-        round: 0,
-        nextWeek: weeks[0],
-        next: cupPairs(s, participants),
-        results: [],
-        winner: null,
-        groups: []
-      });
+      s.competitions.push(domesticKnockoutCup(s, { id: `league-cup-${i}`, name: `${l.name} 리그 컵`, kind: 'league-cup', country: l.country }, participants, 2));
     });
 
-    const pattern = [[[0, 3], [1, 2]], [[0, 2], [3, 1]], [[0, 1], [2, 3]]];
+    s.competitions.unshift(
+      internationalGroupCup({ id: 'champions', name: '유럽 챔피언스 컵', kind: 'europe', country: 'EUROPE' }, qualified.slice(0, 32)),
+      internationalGroupCup({ id: 'afc-champions', name: 'AFC 챔피언스 리그', kind: 'asia', country: 'ASIA' }, asianOrder(s).slice(0, 32)),
+      internationalGroupCup({ id: 'europa', name: '유로파 컵', kind: 'europe', country: 'EUROPE' }, qualified.slice(32, 64))
+    );
 
-    // 2. 유럽 대항전 (2개: 유럽 챔피언스 컵, 유로파 컵)
-    for (let k = 0; k < 2; k++) {
-      const participants = qualified.slice(k * 32, k * 32 + 32);
-      const groups = Array.from({ length: 8 }, (_, i) => participants.filter((_, j) => j % 8 === i).map(id => ({ id, pts: 0, gf: 0, ga: 0, played: 0 })));
-      const groupRounds = [...pattern, ...pattern.map(p => p.map(([h, a]) => [a, h]))].map(p => groups.flatMap(g => p.map(([h, a]) => [g[h].id, g[a].id])));
-      s.competitions.unshift({ id: k === 0 ? 'champions' : 'europa', name: k === 0 ? '유럽 챔피언스 컵' : '유로파 컵', kind: 'europe', phase: 'groups', country: 'EUROPE', participants, groups, groupRounds, weeks: [1, 3, 5, 7, 9, 11, 13, 16, 19, 22], round: 0, nextWeek: 1, next: groupRounds[0], results: [], winner: null });
-    }
-
-    // 3. 아시아 대항전 (1개: AFC 챔피언스 리그, 32팀)
-    const asianQualified = asianOrder(s);
-    const asianParticipants = asianQualified.slice(0, 32);
-    const asianGroups = Array.from({ length: 8 }, (_, i) => asianParticipants.filter((_, j) => j % 8 === i).map(id => ({ id, pts: 0, gf: 0, ga: 0, played: 0 })));
-    const asianGroupRounds = [...pattern, ...pattern.map(p => p.map(([h, a]) => [a, h]))].map(p => asianGroups.flatMap(g => p.map(([h, a]) => [g[h].id, g[a].id])));
-    s.competitions.push({ id: 'afc-champions', name: 'AFC 챔피언스 리그', kind: 'asia', phase: 'groups', country: 'ASIA', participants: asianParticipants, groups: asianGroups, groupRounds: asianGroupRounds, weeks: [1, 3, 5, 7, 9, 11, 13, 16, 19, 22], round: 0, nextWeek: 1, next: asianGroupRounds[0], results: [], winner: null });
-
-    // 4. FIFA 클럽 월드컵 (1개: 4년 주기 대규모 32강 세계 대항전)
     const isWorldCupYear = (s.season - 2026) % 4 === 0;
     if (isWorldCupYear) {
-      const worldParticipants = worldClubOrder(s).slice(0, 32);
-      const worldGroups = Array.from({ length: 8 }, (_, i) => worldParticipants.filter((_, j) => j % 8 === i).map(id => ({ id, pts: 0, gf: 0, ga: 0, played: 0 })));
-      const worldGroupRounds = [...pattern, ...pattern.map(p => p.map(([h, a]) => [a, h]))].map(p => worldGroups.flatMap(g => p.map(([h, a]) => [g[h].id, g[a].id])));
-      s.competitions.push({ id: 'club-world-cup', name: 'FIFA 클럽 월드컵', kind: 'world', phase: 'groups', country: 'WORLD', participants: worldParticipants, groups: worldGroups, groupRounds: worldGroupRounds, weeks: [2, 4, 6, 8, 10, 12, 15, 17, 20, 23], round: 0, nextWeek: 2, next: worldGroupRounds[0], results: [], winner: null });
+      s.competitions.unshift(internationalGroupCup(
+        { id: 'club-world-cup', name: 'FIFA 클럽 월드컵', kind: 'world', country: 'WORLD' },
+        worldClubOrder(s).slice(0, 32), [2, 4, 6, 8, 10, 12, 15, 17, 20, 23]
+      ));
     } else {
       const lastWorldWinner = prevHonors.find(h => h.competition === 'FIFA 클럽 월드컵')?.winner ?? null;
-      s.competitions.push({ id: 'club-world-cup', name: 'FIFA 클럽 월드컵', kind: 'world', phase: 'inactive', country: 'WORLD', participants: [], groups: [], groupRounds: [], weeks: [], round: 0, nextWeek: null, next: [], results: [], winner: lastWorldWinner });
+      s.competitions.unshift({ id: 'club-world-cup', name: 'FIFA 클럽 월드컵', kind: 'world', phase: 'inactive', country: 'WORLD', participants: [], groups: [], groupRounds: [], weeks: [], round: 0, nextWeek: null, next: [], results: [], winner: lastWorldWinner });
     }
 
     addLowerCups(s,lowerQualified);
-    const order = { 'club-world-cup': 0, 'champions': 1, 'afc-champions': 2, 'europa': 3 };
-    s.competitions.sort((a, b) => (order[a.id] ?? 99) - (order[b.id] ?? 99));
   }
   const groupTable = group => group.slice().sort((a, b) => b.pts - a.pts || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf || a.id - b.id);
   // In-game venue rule: the Club World Cup and single-match cup finals use neutral grounds.
@@ -3020,8 +3291,7 @@
   }
   // A prospect's ceiling is never below the OVR he already shows.
   const withHeadroom = p => { p.potential = Math.max(p.potential, ovr(p)); return p; };
-  // Any academy, whatever its facilities, can produce a rare golden prospect (+12~20 potential).
-  const GOLDEN_PROSPECT = .02;
+  const GOLDEN_PROSPECT = .05;
   const userPlayerNames = s => new Set([...roster(s), ...s.academy].map(p=>p.name));
   function youngPlayer(s, pos, index = 0, existingNames = [], club = 0, nextId = null, position = null, userNames = userPlayerNames(s)) {
     const youthLevel = clubFacilities(s, club).youth;
@@ -3035,7 +3305,17 @@
       attempts++;
     }
     position ||= POSITION_GROUPS[pos][id % POSITION_GROUPS[pos].length];
-    return withHeadroom(detail({ id, name, club: club === 0 ? -2 : club, joinedClub:club, joinedAt:marketTick(s), youthProduct:true, pos, position, age: 16 + Math.floor(rng(s) * 3), atk: base + (pos === 'FW' ? 10 : 0), def: base + (pos === 'GK' || pos === 'DF' ? 10 : 0), tech: base + (pos === 'MF' ? 10 : 0), pace: base + 5, fitness: 100, morale: 85, injury: 0, banned: 0, yellows: 0, goals: 0, appearances: 0, potential: clamp(base + 14 + Math.floor(rng(s) * 12) + Math.round(Math.max(0, youthLevel - 5) * 7 * rng(s) ** 2) + (rng(s) < GOLDEN_PROSPECT ? 12 + Math.floor(rng(s) * 9) : 0), 56, MAX_OVR), contract: s.season + 3, salary: .08, promised: 'prospect', loan: null, transferListed: false, history: [] }));
+    const age = 16 + Math.floor(rng(s) * 3);
+    let ceiling = base + 14 + Math.floor(rng(s) * 12) + Math.round(Math.max(0, youthLevel - 5) * 7 * rng(s) ** 2);
+    if (rng(s) < GOLDEN_PROSPECT) {
+      const talent = rng(s);
+      ceiling = Math.max(ceiling + 12 + Math.floor(talent * 9), 92 + Math.floor(talent * 16));
+    }
+    const potential = clamp(ceiling,56,MAX_OVR);
+    // Players with the same ceiling can arrive raw or already close to first-team level.
+    const readiness = potential >= 80 ? Math.round((potential - base - 8) * .7 * rng(s) ** 3) : 0;
+    const ability = base + readiness;
+    return withHeadroom(detail({ id, name, club: club === 0 ? -2 : club, joinedClub:club, joinedAt:marketTick(s), youthProduct:true, pos, position, age, atk: ability + (pos === 'FW' ? 10 : 0), def: ability + (pos === 'GK' || pos === 'DF' ? 10 : 0), tech: ability + (pos === 'MF' ? 10 : 0), pace: ability + 5, fitness: 100, morale: 85, injury: 0, banned: 0, yellows: 0, goals: 0, appearances: 0, potential, contract: s.season + 3, salary: .08, promised: 'prospect', loan: null, transferListed: false, history: [] }));
   }
   function requestRetirements(s) {
     for (const p of roster(s)) {
@@ -3471,6 +3751,8 @@
         if(!Array.isArray(s.coaches))return false;
         for(const [i,c] of s.coaches.entries()){
           if(!c||c.id!==i+1||typeof c.name!=='string'||c.name.length<1||c.name.length>100||!Object.hasOwn(AI_STYLES,c.style)||!Number.isInteger(c.ability)||c.ability<40||c.ability>100||!Array.isArray(c.career))return false;
+          if(c.matchPlan!==undefined && (!c.matchPlan || !Object.entries(COACH_ORDERS).every(([field,orders]) => typeof c.matchPlan[field]==='string' && Object.hasOwn(orders,c.matchPlan[field]))))return false;
+          if(!validPhases(c.matchPlan))return false;
           for(const j of c.career)if(!Number.isInteger(j.club)||j.club<=0||j.club>=s.clubs.length||!Number.isInteger(j.from)||j.from<2026||j.from>s.season||j.to!==undefined&&(!Number.isInteger(j.to)||j.to<j.from||j.to>s.season)||!Number.isInteger(j.played)||j.played<0||!Number.isInteger(j.points)||j.points<0||j.bestRank!==null&&(!Number.isInteger(j.bestRank)||j.bestRank<1||j.bestRank>s.clubs.length))return false;
         }
       }
@@ -3511,8 +3793,8 @@
       if (s?.pending?.minute !== undefined && (!Number.isInteger(s.pending.minute) || s.pending.minute<0 || s.pending.minute>90 || s.pending.half.events.some(e=>e.minute>s.pending.minute))) return false;
       if (s?.players?.some(p => (p.position !== undefined && !Object.hasOwn(POSITIONS,p.position)) || (p.foot !== undefined && !['left','right','both'].includes(p.foot)) || (p.ambition !== undefined && (!Number.isFinite(p.ambition)||p.ambition<0||p.ambition>100)) || (p.attributes !== undefined && !Object.keys(DETAILS).every(k=>k==='kicking'&&p.attributes?.[k]===undefined||Number.isFinite(p.attributes?.[k])&&p.attributes[k]>=1&&p.attributes[k]<=MAX_OVR)))) return false;
       let expectedFixtures;
-      const fixturePlan = () => expectedFixtures ||= schedule(s.clubs, s.leagues, s.calendarVersion===2);
-      if (!s || s.version !== 3 || s.calendarVersion!==undefined&&s.calendarVersion!==2 || s.ovrVersion!==undefined&&s.ovrVersion!==2 || !Number.isFinite(s.budget) || !Number.isInteger(s.seed) || !Number.isInteger(s.season) || !Number.isInteger(s.week) || s.week < 0 || !Number.isInteger(s.totalWeeks) || s.week > s.totalWeeks || s.totalWeeks !== fixturePlan().length || !((s.clubs?.length>=BASE_CLUBS&&s.clubs.length<=CLUBS.length+4&&s.leagues?.length===LEAGUES.length)||(s.clubs?.length===LEGACY_CLUBS&&s.leagues?.length===LEGACY_LEAGUES)) || !Number.isFinite(s.confidence) || !Number.isFinite(s.target)) return false;
+      const fixturePlan = () => expectedFixtures ||= schedule(s.clubs, s.leagues, s.calendarVersion);
+      if (!s || s.version !== 3 || s.calendarVersion!==undefined&&![2,3,4].includes(s.calendarVersion) || s.ovrVersion!==undefined&&s.ovrVersion!==2 || !Number.isFinite(s.budget) || !Number.isInteger(s.seed) || !Number.isInteger(s.season) || !Number.isInteger(s.week) || s.week < 0 || !Number.isInteger(s.totalWeeks) || s.week > s.totalWeeks || s.totalWeeks !== fixturePlan().length || !((s.clubs?.length>=BASE_CLUBS&&s.clubs.length<=CLUBS.length+4&&s.leagues?.length===LEAGUES.length)||(s.clubs?.length===LEGACY_CLUBS&&s.leagues?.length===LEGACY_LEAGUES)) || !Number.isFinite(s.confidence) || !Number.isFinite(s.target)) return false;
       if (!s.cupPlan || typeof s.cupPlan.rotation !== 'boolean' || !['same', 'balanced', 'defensive', 'attacking'].includes(s.cupPlan.approach)) return false;
       if (!['players', 'news', 'incoming', 'watch', 'results', 'transfers', 'fixtures', 'scouting', 'academy', 'ledger', 'roles', 'competitions', 'cupResults', 'honors', 'promotionNews'].every(k => Array.isArray(s[k])) || (s.transferList !== undefined && !Array.isArray(s.transferList)) || JSON.stringify(s.fixtures) !== JSON.stringify(fixturePlan()) || s.roles.length !== 11 || !s.roles.every(r => ['attack', 'balanced', 'defend'].includes(r)) || !['attacking', 'balanced', 'defending', 'technique', 'fitness', 'rest'].includes(s.training) || ![0, 1, 2].includes(s.intensity)) return false;
       if (!['coach', 'scout', 'medic'].every(k => Number.isInteger(s.staff?.[k]) && s.staff[k] >= 1 && s.staff[k] <= 5) || !['training', 'youth'].every(k => Number.isInteger(s.facilities?.[k]) && s.facilities[k] >= 1 && s.facilities[k] <= upgradeLimit('facilities', k))) return false;
@@ -3528,6 +3810,7 @@
       if (s.clubs.some(c => c.scouting !== undefined && (!Array.isArray(c.scouting) || c.scouting.length > 4 || c.scouting.some(r => !Number.isInteger(r.player) || !Number.isInteger(r.remaining) || r.remaining < 0 || r.remaining > 2)))) return false;
       if (s.clubs.some(c => c.style !== undefined && !Object.hasOwn(AI_STYLES,c.style))) return false;
       if (s.clubs.some(c=>c.tactics?.preset!==undefined&&!Object.hasOwn(AI_STYLES,c.tactics.preset))||s.tacticPlans?.some(p=>p?.tactics?.preset!==undefined&&!Object.hasOwn(AI_STYLES,p.tactics.preset)))return false;
+      if(s.clubs.some(c=>!validPhases(c.tactics)) || s.tacticPlans?.some(p=>!validPhases(p?.tactics)))return false;
       if (s.clubs.some(c => c.coachStyle !== undefined && !Object.hasOwn(AI_STYLES,c.coachStyle) || c.coachSince !== undefined && (!Number.isInteger(c.coachSince) || c.coachSince < 2026 || c.coachSince > s.season) || c.coachPoorSeasons !== undefined && (!Number.isInteger(c.coachPoorSeasons) || c.coachPoorSeasons < 0))) return false;
       if (s.players.some(p => p.history !== undefined && (!Array.isArray(p.history) || p.history.some(h => !h || ['season', 'clubGames', 'appearances', 'minutes', 'goals', 'assists', 'cleanSheets'].some(k => h[k] !== undefined && (!Number.isFinite(h[k]) || h[k] < 0)))))) return false;
       const knownClub = id => Number.isInteger(id) && id>=0 && id<s.clubs.length;
@@ -3574,6 +3857,15 @@
   function importSave(s) {
     if (validSave(s)) {
       const upgraded = upgradeSave(s);
+      if (upgraded.calendarVersion >= 2 && upgraded.calendarVersion < CURRENT_CALENDAR && upgraded.week < upgraded.totalWeeks) {
+        const balanced = schedule(upgraded.clubs, upgraded.leagues, CURRENT_CALENDAR);
+        const lockedWeeks = upgraded.week + (upgraded.pending || upgraded.weekSlot ? 1 : 0);
+        // A match in progress, its results and its gate receipts must keep the original venue.
+        if (JSON.stringify(balanced.slice(0, lockedWeeks)) === JSON.stringify(upgraded.fixtures.slice(0, lockedWeeks))) {
+          upgraded.fixtures = balanced;
+          upgraded.calendarVersion = CURRENT_CALENDAR;
+        }
+      }
       return validSave(upgraded) ? upgraded : null;
     }
     // shortcut: only migrate the unplayed 46-week/123-cup fork; later-season calendars need match-history migration.
@@ -3587,7 +3879,8 @@
         if (club.tactics.preset) club.tactics.preset = aliases[club.tactics.preset] || club.tactics.preset;
       }
       if (s.youthLeague === null || Array.isArray(s.youthLeague) && s.youthLeague.length === 0) delete s.youthLeague;
-      s.fixtures = schedule(s.clubs,s.leagues,true);
+      s.calendarVersion = CURRENT_CALENDAR;
+      s.fixtures = schedule(s.clubs,s.leagues,s.calendarVersion);
       s.totalWeeks = s.fixtures.length;
       initCompetitions(s);
       if (!validSave(s)) return null;
@@ -3597,6 +3890,9 @@
   }
   const api = { loanStat, MAX_OVR, upgradeLimit, clubFacilities, manageAIFacilities, clubMarketCapacity, commercialBonus, homeGate, cupNeutral, cupMatchIncome, weeklyIncome, weeklyWages, boardGrant, summerOpen, advanceSummerWeek, transferWindowLabel, loyalty, outsideOffer, loanOffers, loanOut, exerciseLoanOption, aiContractMarket, trainingCompensation, marketWage, contractDemand, seniorMinutes, prospectFactor, upgradeCost, facilityUpkeep, cupMatchPrize, cupWinnerPrize, defaultInstruction, tacticalPosition, setTarget, tacticPlan, DETAILS, POSITIONS, POSITION_GROUPS, SLOTS, INSTRUCTIONS, newGame, roster, ovr, value, wage, payroll, windowOpen, player, available, autoLineup, standings, leagueGroups, nextFixture, remainingLeagueGames, canRelease, setTactics, applyTacticPreset, setLineup, askingPrice, reserveName, reserveParent, deal, acceptOffer, toggleTransferList, getTransferOffers, sellPlayer, negotiateSale, contractTerminationPenalty, terminateContract, strength, startMatch, substitute, playWeek, nextSeason, validSave, importSave, promote, promoteReserve, demote, joinYouthLeague, renew, scout, upgrade, talk, groupTable, asianOrder, worldClubOrder, detail, upgradeSave, suitability, lineupScore, wageDemand, advanceMinute, setInstruction, matchPositions, autoWeek, filterPlayers, CLUBS, LEAGUES, FORMATIONS };
   api.resolveRetirement = resolveRetirement;
+  api.ATTACK_PATTERNS = ATTACK_PATTERNS;
+  api.TACTICAL_PHASES = TACTICAL_PHASES;
+  api.teamPlan = teamPlan;
   api.playerFinances = playerFinances;
   Object.assign(api,{leagueMarketLevel,auctionValuation,auctionOf,auctionAvailable,auctionPlan,startTransferAuction,advanceTransferAuction,withdrawTransferBid,transferLocked,INVESTMENT_STYLES,DIRECTOR_REASONS,directorOf,directorPolicy,directorSituation,directorRecruitment});
   api.corePlayers = corePlayers;

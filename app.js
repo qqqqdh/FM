@@ -174,12 +174,8 @@ function leaguePage() {
 }
 function modal(content, cls = '') { const d = $('#modal'); d.className = cls; d.innerHTML = `<button class="modal-close" data-action="close" aria-label="닫기">${icon('close')}</button>${content}`; if (!d.open) d.showModal(); }
 function profileStatColumns(p) {
-  const common = [['apps','출전'], ['starts','선발'], ['minutes','출전 시간']];
-  if (p.pos === 'GK') return [['cleanSheets','클린시트'], ...common];
-  if (p.pos === 'DF') return [common[2], common[1], common[0], ['subIn','교체 출전']];
-  const attack = [['leagueGoals','리그 골'], ['assists','어시스트']];
-  if (p.pos === 'MF') attack.reverse();
-  return [...attack, ['points','공격포인트'], ['cupGoals','컵 골'], ...common];
+  const { basic } = positionStats[p.pos] || positionStats.FW;
+  return basic.map(key => [key === 'goals' ? 'leagueGoals' : key, playerStatLabels[key]]);
 }
 function profileSeasonStatsUI(p) {
   const st = playerStatsForSeason(p);
@@ -258,7 +254,25 @@ function clubRoster(id) {
   if (lastReview?.lowBudget) $('#modal .modal-desc').insertAdjacentHTML('beforeend',`<br>${lastReview.season}년 잔여 예산 부족 · ${lastReview.financeReview?.crisis?'급여·재계약 자금 위험':'급여·재계약 자금 심사 통과'}`);
   const director=G.directorOf(state,club),directorChange=state.directorChanges?.filter(x=>x.club===club.id).at(-1);
   if(director) $('#modal .modal-desc').insertAdjacentHTML('afterend',`<section class="director-summary" aria-label="구단 단장"><h3>단장 ${esc(director.name)}</h3><p class="field-help">축구 철학 ${esc(director.football)} · 투자 철학 ${esc(G.INVESTMENT_STYLES[director.investment].label)} · 역량 ${director.ability}<br>${director.career.at(-1).from}년 부임 · ${state.season-director.career.at(-1).from+1}시즌째${directorChange?`<br>최근 교체 ${directorChange.season}년 · ${esc(G.DIRECTOR_REASONS[directorChange.reason])} · ${esc(G.INVESTMENT_STYLES[directorChange.previousInvestment].label)} → ${esc(G.INVESTMENT_STYLES[directorChange.newInvestment].label)}`:''}</p><details><summary>단장 경력과 성과</summary><div class="table-wrap"><table><thead><tr><th>구단 / 재임</th><th>경기 / 승점</th><th>최고 순위</th><th>목표 달성</th><th>영입 / 매각</th><th>승격 / 강등</th></tr></thead><tbody>${director.career.map(j=>`<tr><td>${esc(state.clubs[j.club]?.name||'구단')}<br>${j.from}~${j.to??'현재'}</td><td>${j.played} / ${j.points}</td><td>${j.bestRank?`${j.bestRank}위`:'—'}</td><td>${j.targetsMet}/${j.seasons-(j.unassessed||0)}시즌${j.unassessed?` · 평가 보류 ${j.unassessed}`:''}</td><td>${j.spent.toFixed(2)} / ${j.sales.toFixed(2)}억</td><td>${j.promotions} / ${j.relegations}</td></tr>`).join('')}</tbody></table></div></details></section>`);
-  if(coach) $('#modal .modal-desc').insertAdjacentHTML('afterend',`<p class="field-help">감독 ${esc(coach.name)} · 역량 ${coach.ability} · 경력 ${coach.career.map(j=>`${esc(state.clubs[j.club]?.name||'구단')} ${j.from}~${j.to||'현재'} (${j.played}경기·${j.points}점${j.bestRank?`·최고 ${j.bestRank}위`:''})`).join(' / ')}</p>`);
+  if (coach) {
+    const plan = coach.matchPlan;
+    const orders = [
+      ['센터백 수비', G.INSTRUCTIONS.marking[plan.marking]],
+      ['풀백 움직임', G.INSTRUCTIONS.movement[plan.movement]],
+      ['중앙 미드필더 패스', G.INSTRUCTIONS.passing[plan.passing]],
+      ['스트라이커 슈팅', G.INSTRUCTIONS.shooting[plan.shooting]]
+    ];
+    $('#modal .modal-desc').insertAdjacentHTML('afterend',`
+      <section aria-label="감독 세부 전술">
+        <h3>감독 ${esc(coach.name)}</h3>
+        <p class="field-help">전술 성향 ${esc(coach.style)} · 역량 ${coach.ability}</p>
+        <h4>전술 조합</h4>
+        <p>${Object.entries(G.TACTICAL_PHASES).map(([field,{label,options}])=>`${label} · ${options[plan[field] ?? 'balanced'].label}`).join('<br>')}</p>
+        <h4>포지션별 지시</h4>
+        <p>${orders.map(([unit,order])=>`${unit} · ${esc(order)}`).join('<br>')}</p>
+        <p class="field-help">경력 ${coach.career.map(j=>`${esc(state.clubs[j.club]?.name||'구단')} ${j.from}~${j.to||'현재'} (${j.played}경기·${j.points}점${j.bestRank?`·최고 ${j.bestRank}위`:''})`).join(' / ')}</p>
+      </section>`);
+  }
   if(club.id) $('#modal .modal-desc').insertAdjacentHTML('afterend',`<p class="field-help">이번 시즌 선수 주급 지급 ${capacity.wages.toFixed(2)}억 · 이월액 ${capacity.carryover.toFixed(2)}억 · 최근 운영비 ${(state.economyLog||[]).filter(x=>x.club===club.id).at(-1)?.operating.toFixed(2)||'0.00'}억</p>`);
 
   $('#modal').dataset.clubId=club.id;

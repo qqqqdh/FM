@@ -5,7 +5,19 @@ const marketFilters = {...marketDefaults};
 let compareIds=[], tacticSlot=1, tacticPhase='attack', tacticPlanSlot=0;
 let squadView='ability', squadPos='ALL', squadSort='position', squadQuery='', squadAvailable=false, squadSeason='current';
 let squadSortAsc=false, squadStatsDetailed=false;
-const squadPrimaryStats = {GK:'cleanSheets', DF:'minutes', MF:'assists', FW:'goals'};
+const playerStatLabels = {
+  apps: '출전', starts: '선발', minutes: '출전 시간', subIn: '교체 출전', cleanSheets: '클린시트',
+  goals: '리그 골', assists: '어시스트', points: '공격포인트', cupGoals: '컵 골',
+  shots: '슈팅', onTarget: '유효슈팅', p90: '90분당 골'
+};
+const appearanceStats = ['apps', 'starts', 'minutes'];
+const shootingStats = ['shots', 'onTarget', 'p90'];
+const positionStats = {
+  GK: { title: '골키퍼', basic: ['cleanSheets', ...appearanceStats], detailed: ['subIn'] },
+  DF: { title: '수비수', basic: ['minutes', 'starts', 'apps', 'subIn'], detailed: ['goals', 'assists', 'points', 'cupGoals', ...shootingStats] },
+  MF: { title: '미드필더', basic: ['assists', 'goals', 'points', 'cupGoals', ...appearanceStats], detailed: shootingStats },
+  FW: { title: '포워드', basic: ['goals', 'assists', 'points', 'cupGoals', ...appearanceStats], detailed: shootingStats }
+};
 const footNames = {left:'왼발',right:'오른발',both:'양발'};
 function playerPosition(p) { G.detail(p); return `<span class="position ${p.pos.toLowerCase()}" title="${G.POSITIONS[p.position]}">${p.position}</span><small> ${footNames[p.foot]}</small>`; }
 function playerDetailsUI(p) {
@@ -13,6 +25,13 @@ function playerDetailsUI(p) {
   return `<p class="muted">${G.POSITIONS[p.position]} · ${footNames[p.foot]} · 상위리그 열망 ${p.ambition}/100</p>${G.prospectFactor(p)<1 ? `<p class="field-help">유스 실전 검증: 리그·컵 누적 ${G.seniorMinutes(p).toLocaleString()} / 2,700분 · 시장 가치 ${Math.round(G.prospectFactor(p)*100)}% 반영</p>` : ''}<div class="detail-stats">${Object.entries(G.DETAILS).map(([k,n])=>`<div><span>${n}</span><b>${p.attributes[k]}</b><meter min="0" max="${G.MAX_OVR}" value="${p.attributes[k]}"></meter></div>`).join('')}</div>`;
 }
 function selectOptions(options, current) { return Object.entries(options).map(([v,n])=>`<option value="${v}" ${String(v)===String(current)?'selected':''}>${n}</option>`).join(''); }
+function tacticalPhaseControls(showHelp=false) {
+  return Object.entries(G.TACTICAL_PHASES).map(([field,{label,options}])=>{
+    const selected=me().tactics[field] ?? 'balanced';
+    const labels=Object.fromEntries(Object.entries(options).map(([key,option])=>[key,option.label]));
+    return `<label>${label}<select data-phase-order="${field}">${selectOptions(labels,selected)}</select>${showHelp?`<small class="field-help">${options[selected].description}</small>`:''}</label>`;
+  }).join('');
+}
 function marketFiltersUI() {
   const positions=Object.fromEntries(Object.entries(G.POSITIONS).filter(([p])=>marketPos==='ALL'||G.POSITION_GROUPS[marketPos].includes(p)));
   const selects={position:['세부 포지션',{ALL:marketPos==='ALL'?'전체 포지션':marketPos+' 전체',...positions}],foot:['주발',{ALL:'모든 주발',...footNames}],sort:['정렬',{ovr:'오버롤 높은 순',priceAsc:'요구액 낮은 순',priceDesc:'요구액 높은 순',stat:'선택 능력치 높은 순',age:'어린 순',wage:'주급 낮은 순',goals:'리그 득점 순',assists:'리그 도움 순',fitness:'체력 높은 순'}],status:['영입·출전 상태',{ALL:'전체',fit:'출전 가능',free:'자유 계약',transferable:'협상 가능'}],stat:['능력치 1',G.DETAILS],stat2:['능력치 2',G.DETAILS]};
@@ -88,7 +107,9 @@ async function runBatch(restOnly = false) {
 function liveShape(s, possession, ball, kickoff=false) {
   const m=s.pending.half, clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const players=[m.h,m.a].flatMap(cid=>s.clubs[cid].lineup.map((id,slot)=>{
-    const role=G.SLOTS[s.clubs[cid].tactics.formation][slot], pos=G.tacticalPosition(s,cid,slot,cid===possession?'attack':'defend');
+    const advanced=(cid===m.h ? ball.x : 100-ball.x)>=75;
+    const phase=cid!==possession ? 'defend' : advanced && !kickoff ? 'finish' : 'attack';
+    const role=G.SLOTS[s.clubs[cid].tactics.formation][slot], pos=G.tacticalPosition(s,cid,slot,phase);
     let x=cid===m.h?pos.x:100-pos.x, y=cid===m.h?pos.y:100-pos.y;
     if(kickoff && slot!==0) x=cid===m.h?Math.min(47,x*.52+4):Math.max(53,100-((100-x)*.52+4));
     else if(slot!==0) {x+=(ball.x-50)*.24;y+=(ball.y-50)*.16;}
@@ -97,7 +118,9 @@ function liveShape(s, possession, ball, kickoff=false) {
   }));
   if(!kickoff) for(const cid of [m.h,m.a].filter(cid=>cid!==possession)) {
     const near=players.filter(p=>p.cid===cid&&p.slot!==0).sort((a,b)=>Math.hypot(a.x-ball.x,a.y-ball.y)-Math.hypot(b.x-ball.x,b.y-ball.y)).slice(0,3);
-    near.forEach((p,i)=>{const press=(.16+s.clubs[cid].tactics.press*.12)/(1+i*.7);p.x=clamp(p.x+(ball.x-p.x)*press,4,96);p.y=clamp(p.y+(ball.y-p.y)*press,6,94);});
+    const response=G.teamPlan(s,cid).transition;
+    const pursuit=response==='counterpress'?1.25:response==='regroup'?.65:1;
+    near.forEach((p,i)=>{const press=(.16+s.clubs[cid].tactics.press*.12)*pursuit/(1+i*.7);p.x=clamp(p.x+(ball.x-p.x)*press,4,96);p.y=clamp(p.y+(ball.y-p.y)*press,6,94);});
   }
   return players;
 }
@@ -163,7 +186,7 @@ function buildLiveScene(s, previous, before) {
       add('pass',shot.cid,{x:target.x+.7,y:target.y+2},assist.id,shot.id);
     }else connect(shot.id,shot.cid);
     const shooter=find(shot.id),dir=shot.cid===m.h?1:-1;
-    const anchor=G.tacticalPosition(s,shot.cid,shooter.slot,'attack'),shotX=dir>0?anchor.x:100-anchor.x;
+    const anchor=G.tacticalPosition(s,shot.cid,shooter.slot,'finish'),shotX=dir>0?anchor.x:100-anchor.x;
     for(let run=0;run<4&&Math.abs(find(shot.id).x-shotX)>10;run++){
       const runner=find(shot.id);add('carry',shot.cid,{x:shotX+.7,y:runner.y+2},shot.id,shot.id);
     }
@@ -208,6 +231,7 @@ function openLive(autoplay = false) {
   pauseLive(); liveFraction=1; liveSequence=null; livePaintKey=""; G.upgradeSave(state); liveFrame=initialLiveFrame(state);
   const m=state.pending.half;
   modal(`<div class="live-heading"><span class="eyebrow">2D TACTICAL MATCH · 감독 관전</span><div class="match-scoreboard"><div class="live-team" data-live-side="${m.h}">${badge(m.h)}<div><small>HOME</small><strong>${esc(state.clubs[m.h].name)}</strong></div></div><div class="live-scorebox"><span class="broadcast-label">MATCHDAY LIVE</span><h2 id="live-score"></h2><span id="live-state"></span></div><div class="live-team away" data-live-side="${m.a}"><div><small>AWAY</small><strong>${esc(state.clubs[m.a].name)}</strong></div>${badge(m.a)}</div></div><div class="live-toolbar"><b id="live-minute"></b><button class="primary" data-manager="live-toggle">재생</button><button class="secondary" data-manager="live-step">장면 넘기기</button><label>배속 <select id="live-speed">${selectOptions({1:'1× · 전후반 각각 5분',3:'3×',10:'10×'},liveSpeed)}</select></label><button class="secondary" data-manager="live-finish">남은 경기 자동 진행</button></div></div><div class="live-layout"><section><div class="live-pitch" id="live-pitch">${livePitchLines()}${initialLiveFrame(state).players.map(q=>`<button class="live-player ${q.cid===0?'own':'opponent'}" data-live-player="${q.slot}" data-live-club="${q.cid}" data-player-dot="${q.id}" title="${esc(G.player(state,q.id).name)}"><b>${q.slot+1}</b><small>${esc(G.player(state,q.id).name)}</small></button>`).join('')}<span class="live-ball" aria-hidden="true"></span><div class="live-goal-banner" id="live-goal-banner" hidden aria-hidden="true"><strong>GOAL</strong><span id="live-goal-name"></span></div></div><div class="live-legend"><span class="${m.h===0?'own':'opponent'}">${esc(state.clubs[m.h].name)} →</span><span>선수를 선택해 개인 지시</span><span class="${m.a===0?'own':'opponent'}">← ${esc(state.clubs[m.a].name)}</span></div><div class="live-progress"><i id="live-progress"></i></div><p id="live-action" role="status"></p><div id="live-summary"></div><div id="live-events" aria-live="polite"></div></section><aside class="live-instructions"><h3>경기 중 팀 지시</h3><div class="manager-filters">${[['mentality','성향',{'-1':'수비',0:'균형',1:'공격'}],['press','압박',{0:'낮게',1:'보통',2:'높게'}],['tempo','템포',{0:'느리게',1:'보통',2:'빠르게'}],['passing','패스',{0:'짧게',1:'혼합',2:'다이렉트'}],['line','수비 라인',{'-1':'낮게',0:'보통',1:'높게'}]].map(([k,n,o])=>`<label>${n}<select data-live-tactic="${k}">${selectOptions(o,me().tactics[k])}</select></label>`).join('')}</div><h3>선수별 움직임</h3><select id="live-slot">${me().lineup.map((id,i)=>`<option value="${i}" ${i===liveSlot?'selected':''}>${G.SLOTS[me().tactics.formation][i]} · ${esc(G.player(state,id).name)}</option>`).join('')}</select><div id="live-personal" class="manager-filters">${instructionFields(liveSlot)}${targetFields(liveSlot)}</div><h3>선수 교체 <small id="live-sub-count">${state.pending.substitutions}/5</small></h3><label>OUT<select id="live-out">${me().lineup.map(id=>`<option value="${id}">${esc(G.player(state,id).name)}</option>`).join('')}</select></label><label>IN<select id="live-in">${G.roster(state).filter(p=>G.available(p)&&!me().lineup.includes(p.id)&&!state.pending.removed.includes(p.id)).map(p=>`<option value="${p.id}">${esc(p.name)} · ${p.position} · ${p.fitness}%</option>`).join('')}</select></label><button class="secondary" data-manager="live-sub" ${state.pending.substitutions>=5?'disabled':''}>교체 지시</button><p class="muted">지시 변경은 이후 경기 계산에 반영됩니다. 창을 닫거나 다른 탭으로 이동하면 일시정지합니다.</p></aside></div>`, 'live-modal');
+  $('#modal .live-instructions .manager-filters').insertAdjacentHTML('beforeend',tacticalPhaseControls());
   liveNodes=new Map([...document.querySelectorAll('#live-pitch .live-player')].map(el=>[el.dataset.liveClub+':'+el.dataset.livePlayer,el]));
   paintLive();
   if (autoplay && state.pending.minute !== 45) toggleLive();
@@ -323,6 +347,7 @@ document.addEventListener('change', e=>{
   if(el.dataset.marketOption) {const k=el.dataset.marketOption;marketFilters[k]=typeof marketDefaults[k]==='number'?Math.max(0,Number(el.value)||0):el.value;marketLimit=40;render();}
   if(el.dataset.instruction) {G.setInstruction(state,Number(el.dataset.instructionSlot),el.dataset.instruction,el.value);save();render();paintLive();}
   if(el.dataset.liveTactic) {G.setTactics(state,el.dataset.liveTactic,Number(el.value));save();render();paintLive();}
+  if(el.dataset.phaseOrder) {G.setTactics(state,el.dataset.phaseOrder,el.value);save();render();paintLive();}
   if(el.id==='live-speed') liveSpeed=Number(el.value);
   if(el.id==='live-slot') {liveSlot=Number(el.value);$('#live-personal').innerHTML=instructionFields(liveSlot)+targetFields(liveSlot);paintLive();}
 });
@@ -340,33 +365,34 @@ function targetFields(slot) {
 }
 function tacticWorkshop() {
   const plan=state.tacticPlans?.[tacticPlanSlot];
-  return `<section class="panel tactic-workshop"><div class="panel-head"><h2>움직임 설계</h2><span>공격 방향 →</span></div><div class="scout-tools"><label>선수 <select id="tactic-slot">${me().lineup.map((id,i)=>`<option value="${i}" ${i===tacticSlot?'selected':''}>${i+1}. ${esc(G.player(state,id).name)} · ${G.SLOTS[me().tactics.formation][i]}</option>`).join('')}</select></label><button class="${tacticPhase==='attack'?'primary':'secondary'} small" data-target-view="attack">공 소유 시</button><button class="${tacticPhase==='defend'?'primary':'secondary'} small" data-target-view="defend">수비 시</button><button class="secondary small" data-instructions="${tacticSlot}">선수 플레이 지시</button><button class="secondary small" data-reset-target="${tacticSlot}">선택 선수 위치 초기화</button></div>
-  <div class="tactic-workspace"><div><p class="field-help">선수를 선택한 뒤 피치의 원하는 지점을 누르세요. 선은 수비 위치에서 공격 위치로 이어집니다. 위쪽은 왼쪽 측면입니다.</p><div id="tactic-map" class="live-pitch tactic-map"><div class="live-center"></div><div class="live-box left"></div><div class="live-box right"></div><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${me().lineup.map((id,i)=>{const a=G.tacticalPosition(state,0,i,'attack'),d=G.tacticalPosition(state,0,i,'defend');return `<line x1="${d.x}" y1="${d.y}" x2="${a.x}" y2="${a.y}" class="${i===tacticSlot?'selected':''}"/><circle cx="${tacticPhase==='attack'?d.x:a.x}" cy="${tacticPhase==='attack'?d.y:a.y}" r="1.2"/>`;}).join('')}</svg>${me().lineup.map((id,i)=>{const pos=G.tacticalPosition(state,0,i,tacticPhase);return `<button class="live-player ${i===tacticSlot?'selected':''}" data-target-player="${i}" style="left:${pos.x}%;top:${pos.y}%" aria-label="${esc(G.player(state,id).name)} 위치 편집"><b>${i+1}</b><small>${esc(G.player(state,id).name)}</small></button>`;}).join('')}</div></div><div><h3>${esc(G.player(state,me().lineup[tacticSlot]).name)}</h3><div class="manager-filters">${instructionFields(tacticSlot)}</div>${targetFields(tacticSlot)}<p class="field-help">높은 공격 위치는 공격 지원과 수비 복귀 부담을 함께 늘립니다. 밀착 수비·돌파·슈팅 빈도는 선수 능력과 함께 계산됩니다.</p></div></div>
+  const pattern=me().tactics.attackPattern ?? 'balanced';
+  const showLanes=tacticPhase==='attack' && (pattern==='halfSpace' || pattern==='underlap');
+  return `<section class="panel tactic-workshop"><div class="panel-head"><h2>움직임 설계</h2><span>공격 방향 →</span></div><div class="scout-tools"><label>선수 <select id="tactic-slot">${me().lineup.map((id,i)=>`<option value="${i}" ${i===tacticSlot?'selected':''}>${i+1}. ${esc(G.player(state,id).name)} · ${G.SLOTS[me().tactics.formation][i]}</option>`).join('')}</select></label><button class="${tacticPhase==='attack'?'primary':'secondary'} small" data-target-view="attack">공 소유 시</button><button class="${tacticPhase==='finish'?'primary':'secondary'} small" data-target-view="finish">마무리 시</button><button class="${tacticPhase==='defend'?'primary':'secondary'} small" data-target-view="defend">수비 시</button><button class="secondary small" data-instructions="${tacticSlot}">선수 플레이 지시</button><button class="secondary small" data-reset-target="${tacticSlot}">선택 선수 위치 초기화</button></div>
+  <div class="manager-filters tactic-phases">${tacticalPhaseControls(true)}</div>
+  <div class="tactic-workspace"><div><p class="field-help">${tacticPhase==='finish'?'마무리 위치는 전개와 마무리 지시로 계산합니다.':'선수를 선택한 뒤 피치의 원하는 지점을 누르세요.'} 선은 수비 위치에서 공격 위치로 이어집니다. 위쪽은 왼쪽 측면입니다.</p><div id="tactic-map" class="live-pitch tactic-map"><div class="live-center"></div><div class="live-box left"></div><div class="live-box right"></div><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${showLanes ? '<g fill="#e1ff82" opacity=".16"><rect y="24" width="100" height="14"/><rect y="62" width="100" height="14"/></g>' : ''}${me().lineup.map((id,i)=>{const a=G.tacticalPosition(state,0,i,tacticPhase==='finish'?'finish':'attack'),d=G.tacticalPosition(state,0,i,'defend');return `<line x1="${d.x}" y1="${d.y}" x2="${a.x}" y2="${a.y}" class="${i===tacticSlot?'selected':''}"/><circle cx="${tacticPhase==='defend'?a.x:d.x}" cy="${tacticPhase==='defend'?a.y:d.y}" r="1.2"/>`;}).join('')}</svg>${me().lineup.map((id,i)=>{const pos=G.tacticalPosition(state,0,i,tacticPhase);return `<button class="live-player ${i===tacticSlot?'selected':''}" data-target-player="${i}" style="left:${pos.x}%;top:${pos.y}%" aria-label="${esc(G.player(state,id).name)} 위치 편집"><b>${i+1}</b><small>${esc(G.player(state,id).name)}</small></button>`;}).join('')}</div></div><div><h3>${esc(G.player(state,me().lineup[tacticSlot]).name)}</h3><div class="manager-filters">${instructionFields(tacticSlot)}</div>${targetFields(tacticSlot)}<p class="field-help">높은 공격 위치는 공격 지원과 수비 복귀 부담을 함께 늘립니다. 밀착 수비·돌파·슈팅 빈도는 선수 능력과 함께 계산됩니다.</p></div></div>
   <div class="scout-tools"><label>전술 보관함 <select id="tactic-plan-slot">${selectOptions(Object.fromEntries([0,1,2].map(i=>[i,state.tacticPlans?.[i]?.name||'빈 전술 '+(i+1)])),tacticPlanSlot)}</select></label><label>이름 <input id="tactic-plan-name" maxlength="40" value="${esc(plan?.name||'')}"></label><button class="secondary small" data-tactic-plan="save" ${state.pending?'disabled':''}>현재 전술 저장</button><button class="secondary small" data-tactic-plan="load" ${!plan||state.pending?'disabled':''}>불러오기</button><span class="muted">팀 전술·개인 지시·이동 위치를 보관합니다. 불러올 때 선발을 자동 선정합니다.</span></div></section>`;
 }
 function playerStatsForSeason(p, season = 'current') {
-  if (season === 'current') {
-    const st = p.leagueStats || {};
-    const leagueGoals = p.goals || 0, cupGoals = p.cupGoals || 0, totalGoals = leagueGoals + cupGoals;
-    const assists = st.assists || 0, points = leagueGoals + assists;
-    const starts = st.starts || 0, apps = p.appearances || 0, subIn = Math.max(0, apps - starts);
-    const minutes = st.minutes || 0, shots = st.shots || 0, onTarget = st.onTarget || 0, cleanSheets = p.pos === 'GK' ? st.cleanSheets || 0 : 0;
-    return { season: state.season, apps, starts, subIn, leagueGoals, cupGoals, totalGoals, assists, points, minutes, shots, onTarget, cleanSheets };
-  }
-  const h = p.history?.find(x => String(x.season) === String(season));
-  if (!h) return { season, apps: 0, starts: 0, subIn: 0, leagueGoals: 0, cupGoals: 0, totalGoals: 0, assists: 0, points: 0, minutes: 0, shots: 0, onTarget: 0, cleanSheets: 0 };
-  const apps = h.appearances || 0, starts = h.starts || 0, subIn = h.subIn || Math.max(0, apps - starts);
-  const leagueGoals = h.goals || 0, cupGoals = h.cupGoals || 0, totalGoals = leagueGoals + cupGoals;
-  const assists = h.assists || 0, points = leagueGoals + assists;
-  const minutes = h.minutes || 0, shots = h.shots || 0, onTarget = h.onTarget || 0, cleanSheets = p.pos === 'GK' ? h.cleanSheets || 0 : 0;
-  return { season: h.season, apps, starts, subIn, leagueGoals, cupGoals, totalGoals, assists, points, minutes, shots, onTarget, cleanSheets };
+  const current = season === 'current';
+  const history = current ? undefined : p.history?.find(row => String(row.season) === String(season));
+  const totals = current ? p : history || {};
+  const stats = current ? p.leagueStats || {} : totals;
+  const apps = totals.appearances || 0, starts = stats.starts || 0;
+  const leagueGoals = totals.goals || 0, cupGoals = totals.cupGoals || 0, assists = stats.assists || 0;
+  return {
+    season: current ? state.season : history?.season ?? season, apps, starts,
+    subIn: history?.subIn || Math.max(0, apps - starts),
+    leagueGoals, cupGoals, totalGoals: leagueGoals + cupGoals, assists, points: leagueGoals + assists,
+    minutes: stats.minutes || 0, shots: stats.shots || 0, onTarget: stats.onTarget || 0,
+    cleanSheets: p.pos === 'GK' ? stats.cleanSheets || 0 : 0
+  };
 }
 function squadPlayers() {
   const ps = G.roster(state).filter(p => (squadPos === 'ALL' || p.pos === squadPos) && (!squadAvailable || G.available(p)) && p.name.toLowerCase().includes(squadQuery.toLowerCase()));
   const score = p => {
     if (squadView === 'stats') {
       const st = playerStatsForSeason(p, squadSeason);
-      const key = squadSort === 'role' ? squadPrimaryStats[p.pos] : squadSort;
+      const key = squadSort === 'role' ? positionStats[p.pos]?.basic[0] : squadSort;
       if (key === 'goals') return st.leagueGoals;
       if (key === 'p90') return st.minutes ? st.leagueGoals * 90 / st.minutes : -1;
       if (Object.hasOwn(st, key)) return st[key];
@@ -435,20 +461,11 @@ function squadTable() {
   const ps = squadPlayers();
   if (squadView === 'stats') {
     if (!ps.length) return '<p class="empty-state">해당 조건에 맞는 선수가 없습니다.</p>';
-    const common = [['apps', '출전'], ['starts', '선발'], ['minutes', '출전 시간']];
-    const attack = [['goals', '리그 골'], ['assists', '어시스트'], ['points', '공격포인트'], ['cupGoals', '컵 골']];
-    const extra = [['shots', '슈팅'], ['onTarget', '유효슈팅'], ['p90', '90분당 골']];
-    const groups = [
-      ['GK', '골키퍼', [['cleanSheets', '클린시트'], ...common], [['subIn', '교체 출전']]],
-      ['DF', '수비수', [common[2], common[1], common[0], ['subIn', '교체 출전']], [...attack, ...extra]],
-      ['MF', '미드필더', [attack[1], attack[0], ...attack.slice(2), ...common], extra],
-      ['FW', '포워드', [...attack, ...common], extra]
-    ];
-    return `<p class="squad-stat-help">열 제목을 누르면 정렬됩니다 · ${squadSort === 'role' ? '포지션별 주요 성적 · ' : ''}${squadSort === 'position' ? '포지션 순' : squadSortAsc ? '낮은 순 ↑' : '높은 순 ↓'} · 컵 골을 제외한 모든 기록은 리그 기준</p>` + groups.map(([pos, title, basic, detailed]) => {
+    return `<p class="squad-stat-help">열 제목을 누르면 정렬됩니다 · ${squadSort === 'role' ? '포지션별 주요 성적 · ' : ''}${squadSort === 'position' ? '포지션 순' : squadSortAsc ? '낮은 순 ↑' : '높은 순 ↓'} · 컵 골을 제외한 모든 기록은 리그 기준</p>` + Object.entries(positionStats).map(([pos, { title, basic, detailed }]) => {
       const players = ps.filter(p => p.pos === pos);
       if (!players.length) return '';
-      const columns = [...basic, ...(squadStatsDetailed ? detailed : [])];
-      const activeSort = squadSort === 'role' ? squadPrimaryStats[pos] : squadSort;
+      const columns = (squadStatsDetailed ? [...basic, ...detailed] : basic).map(key => [key, playerStatLabels[key]]);
+      const activeSort = squadSort === 'role' ? basic[0] : squadSort;
       return `<section class="squad-stat-group"><h3>${title} <span>${players.length}명</span></h3><div class="table-wrap squad-stats-scroll" tabindex="0" role="region" aria-label="${title} 시즌 기록"><table class="players-table squad-stats-table"><caption class="sr-only">${squadSeason === 'current' ? state.season : squadSeason} 시즌 ${title} 기록</caption><thead><tr><th scope="col">선수 / 포지션</th>${columns.map(([key, label]) => `<th scope="col" aria-sort="${activeSort === key ? squadSortAsc ? 'ascending' : 'descending' : 'none'}"><button data-squad-sort="${key}" aria-label="${label} ${activeSort === key && !squadSortAsc ? '낮은' : '높은'} 순 정렬">${label}<span aria-hidden="true">${activeSort === key ? squadSortAsc ? '↑' : '↓' : '↕'}</span></button></th>`).join('')}</tr></thead><tbody>${players.map(p => {
         const st = playerStatsForSeason(p, squadSeason);
         const values = {...st, goals: st.leagueGoals, minutes: st.minutes.toLocaleString() + '분', p90: st.minutes ? (st.leagueGoals * 90 / st.minutes).toFixed(2) : '—'};
@@ -502,7 +519,7 @@ document.addEventListener('click',e=>{
  if(b?.dataset.manager==='compare')comparePlayers();
  if(b?.dataset.marketQuick){const kind=b.dataset.marketQuick;if(kind==='budget')marketFilters.maxPrice=Math.max(0,state.budget);if(kind==='youth')marketFilters.maxAge=23;if(kind==='free')marketFilters.status='free';marketLimit=40;render();}
  const pitch=e.target.closest('#tactic-map');
- if(pitch&&!b){const r=pitch.getBoundingClientRect();G.setTarget(state,tacticSlot,tacticPhase,Math.max(5,Math.min(95,Math.round((e.clientX-r.left)/r.width*100))),Math.max(5,Math.min(95,Math.round((e.clientY-r.top)/r.height*100))));save();render();}
+ if(pitch&&!b&&tacticPhase!=='finish'){const r=pitch.getBoundingClientRect();G.setTarget(state,tacticSlot,tacticPhase,Math.max(5,Math.min(95,Math.round((e.clientX-r.left)/r.width*100))),Math.max(5,Math.min(95,Math.round((e.clientY-r.top)/r.height*100))));save();render();}
 });
 document.addEventListener('change',e=>{
  const el=e.target;
