@@ -297,8 +297,12 @@ function clubRoster(id) {
   }
   const graduates=careers.filter(p=>p.academyOrigin?.club===club.id);
   if (graduates.length) $('#modal .modal-desc').insertAdjacentHTML('afterend',`<p class="field-help">자체 선발 ${graduates.length}명 · 원 소속팀 리그 데뷔 ${graduates.filter(p=>p.academyOrigin.minutes>0).length}명 · 누적 900분 이상 ${graduates.filter(p=>p.academyOrigin.minutes>=900).length}명</p>`);
-  const funds=state.economyLog?.filter(e=>e.club===club.id && e.reason==='idle_cash' && e.reinvestment!==undefined).at(-1);
-  if (funds) $('#modal .modal-desc').insertAdjacentHTML('afterend',`<p class="field-help">${funds.season}년 매각대금 보호 한도 ${cash(funds.reinvestment)} · 보강 또는 후계자가 필요한 포지션 ${Number(funds.shortages)}곳</p>`);
+  const funds=state.economyLog?.filter(e=>e.club===club.id && e.reason==='idle_cash').at(-1);
+  if (club.id) {
+    const previous=funds?.saleBalance!==undefined ? ` · ${funds.season}년 결산 이월 ${cash(funds.saleBalance)}`
+      : funds?.reinvestment!==undefined ? ` · ${funds.season}년 당시 보호 한도 ${cash(funds.reinvestment)} (보강 필요 ${Number(funds.shortages)}곳)` : '';
+    $('#modal .modal-desc').insertAdjacentHTML('afterend',`<p class="field-help">남은 선수 매각대금 ${cash(capacity.saleBalance)} · 결산 시 전액 이월${previous}</p>`);
+  }
   const coach=state.coaches?.[club.coachId-1];
   const lastReview=state.directorSeasons?.filter(r=>r.club===club.id).at(-1);
   if (club.openingSeason===state.season) $('#modal .modal-desc').insertAdjacentHTML('beforeend',`<br>개막 기대 순위 ${club.openingExpectedRank}위`);
