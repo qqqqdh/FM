@@ -790,6 +790,14 @@
     s.players.forEach(p => { p.transferListed ??= s.transferList.includes(p.id); p.history ||= []; });
     if (s.pending) s.pending.minute ??= 45;
     if (s.season > 2026 && !s.pending) worldYouthIntake(s);
+    const userClub=s.clubs[0];
+    if (s.leagues[userClub.league].tier===4 && !reserveName(userClub.name) && s.userYouthIntakeSeason!==s.season) {
+      // A graduate still counts after promotion, a loan or a sale. The old schedule also covers a removed player.
+      const cohort=[...s.academy,...s.players,...(s.aiAcademy||[]),...(s.retiredPlayers||[])]
+        .filter(p=>p.academyOrigin?.club===0 && p.academyOrigin.season===s.season);
+      const previousQuota=Number(userClub.fourthYouthParity===s.season%2);
+      youthIntake(s,Math.max(cohort.length,previousQuota));
+    }
     if(s.week===0&&s.competitions.length===50)addLowerCups(s,lowerQualifiers(s,true));
     else if(s.week===0&&s.competitions.some(c=>['lower-cup','lower-continental'].includes(c.kind)&&c.formatVersion!==2)&&!s.cupResults.length){
       s.competitions=s.competitions.filter(c=>!['lower-cup','lower-continental'].includes(c.kind));
@@ -3637,35 +3645,11 @@
     s.news.unshift({title:approve?'은퇴 승인':'은퇴 유예',text,type:'club',week:s.week});
     return {ok:true,message:text};
   }
-  // Keep each continuing club on its own two-year cycle when regional groups change.
-  function scheduleFourthAcademies(s) {
-    for (const club of s.clubs) {
-      if (s.leagues[club.league].tier !== 4 || reserveName(club.name)) delete club.fourthYouthParity;
-    }
-    s.leagues.forEach((league, index) => {
-      if (league.tier !== 4) return;
-      const groups = leagueGroups(s,index).map(group => group.filter(c => !reserveName(c.name)));
-      const eligible = groups.flat(), counts = [0,0], limit = Math.ceil(eligible.length/2);
-      for (const club of eligible) if ([0,1].includes(club.fourthYouthParity)) counts[club.fourthYouthParity]++;
-      for (const group of groups) {
-        const local = [0,0];
-        for (const club of group) if ([0,1].includes(club.fourthYouthParity)) local[club.fourthYouthParity]++;
-        for (const club of group) {
-          if ([0,1].includes(club.fourthYouthParity)) continue;
-          const preferred = local[0] === local[1] ? Number(counts[1] < counts[0]) : Number(local[1] < local[0]);
-          const parity = counts[preferred] >= limit ? 1-preferred : preferred;
-          club.fourthYouthParity = parity;
-          counts[parity]++; local[parity]++;
-        }
-      }
-    });
-  }
   function addAcademyIntake(s,club,squad,academy,nextId,userNames) {
     if (reserveName(club.name)) return nextId;
-    const fourth = s.leagues[club.league].tier === 4;
-    const count = fourth ? Number(club.fourthYouthParity === s.season%2) : AI_ACADEMY_INTAKE;
+    const count = s.leagues[club.league].tier === 4 ? 1 : AI_ACADEMY_INTAKE;
+    const rotation = (s.season-2026)*count;
     for (let i=0;i<count;i++) {
-      const rotation = fourth ? Math.floor((s.season-2026)/2) : (s.season-2026)*2;
       const position=Object.keys(POSITIONS)[(club.id*2+rotation+i)%10];
       const p=youngPlayer(s,positionGroup(position),0,[...squad,...academy].map(q=>q.name),club.id,nextId++,position,userNames);
       p.club=-2; p.academyClub=club.id; p.academyOrigin={club:club.id,season:s.season,tier:s.leagues[club.league].tier,minutes:0};
@@ -3753,19 +3737,17 @@
       }
     }
   }
-  function youthIntake(s) {
-    scheduleFourthAcademies(s);
+  function youthIntake(s, alreadyReceived = 0) {
     const club = s.clubs[0];
-    if (reserveName(club.name)) return;
+    if (reserveName(club.name) || s.userYouthIntakeSeason===s.season) return;
     const fresh = [];
-    const fourth = s.leagues[club.league].tier === 4;
-    if (fourth && club.fourthYouthParity !== s.season%2) return;
-    const positions = fourth ? [positionGroup(Object.keys(POSITIONS)[Math.floor(rng(s)*Object.keys(POSITIONS).length)])] : ['GK', 'DF', 'MF', 'FW', 'MF'];
-    for (let i = 0; i < positions.length; i++) {
+    const positions = ['GK', 'DF', 'MF', 'FW', 'MF'];
+    for (let i = 0; i < positions.length-alreadyReceived; i++) {
       fresh.push(youngPlayer(s, positions[i], i, fresh.map(p => p.name)));
     }
     for (const p of fresh) p.academyOrigin={club:0,season:s.season,tier:s.leagues[club.league].tier,minutes:0};
     s.academy.push(...fresh);
+    s.userYouthIntakeSeason=s.season;
   }
   function promote(s, id) {
     const p = s.academy.find(x => x.id === Number(id));
@@ -4031,7 +4013,6 @@
       if(s.leagues.some(l=>l.prestige!==undefined && (!Number.isFinite(l.prestige)||Math.abs(l.prestige)>8)))return false;
       if(s.competitions.some(c=>c.qualifyingTiers!==undefined && (c.kind!=='lower-continental'||!Array.isArray(c.qualifyingTiers)||c.qualifyingTiers.length!==c.participants.length||c.qualifyingTiers.some(t=>t!==3&&t!==4))))return false;
       if(!validDirectors(s)||!validTransferAuctions(s))return false;
-      if(s.clubs.some(c=>c.fourthYouthParity!==undefined && ![0,1].includes(c.fourthYouthParity)))return false;
       const tracking=s.costTrackingStart;
       if(tracking!==undefined && (!tracking || !Number.isInteger(tracking.season) || tracking.season<2026 || tracking.season>s.season || !Number.isInteger(tracking.week) || tracking.week<0 || !Number.isInteger(tracking.summerWeek) || tracking.summerWeek<0))return false;
       if(s.clubs.some(c=>c.openingSeason!==undefined && (!Number.isInteger(c.openingSeason)||c.openingSeason>s.season||!Number.isInteger(c.openingExpectedRank)||c.openingExpectedRank<1||c.openingExpectedRank>s.clubs.length)))return false;
@@ -4123,6 +4104,7 @@
       if (s.clubs.some(c => c.facilities !== undefined && (!c.facilities || !['training','youth','recovery','stadium'].every(k => Number.isInteger(c.facilities[k]) && c.facilities[k] >= (['training','youth'].includes(k) ? 1 : 0) && c.facilities[k] <= upgradeLimit('facilities', k))) || c.facilitySeason !== undefined && (!Number.isInteger(c.facilitySeason) || c.facilitySeason > s.season))) return false;
       if (s.retiredPlayers !== undefined && (!Array.isArray(s.retiredPlayers) || !s.retiredPlayers.every(p => validPlayer(p) && p.retired === true && p.club === -1 && !p.loan))) return false;
       if (s.worldYouthSeason !== undefined && (!Number.isInteger(s.worldYouthSeason) || s.worldYouthSeason > s.season)) return false;
+      if (s.userYouthIntakeSeason !== undefined && (!Number.isInteger(s.userYouthIntakeSeason) || s.userYouthIntakeSeason > s.season)) return false;
       if (s.aiAcademy !== undefined && (!Array.isArray(s.aiAcademy) || !s.aiAcademy.every(p => validPlayer(p, true) && p.club === -2 && !p.loan && Number.isInteger(p.academyClub) && p.academyClub > 0 && p.academyClub < s.clubs.length && ['atk','def','tech','pace','potential'].every(k => p[k] <= MAX_OVR)))) return false;
       const allPlayers = [...s.players, ...s.academy, ...(s.aiAcademy || []), ...(s.retiredPlayers || [])];
       if (allPlayers.some(p => ['retirementRequestSeason','retirementDeferredSeason'].some(k => p[k] !== undefined && (!Number.isInteger(p[k]) || p[k] < 0 || p[k] > s.season)) || p.retirementRequestSeason !== undefined && (p.club !== 0 || p.loan || p.retired || p.age < 35 || p.retirementDeferredSeason === s.season))) return false;
