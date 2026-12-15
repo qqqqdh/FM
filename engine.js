@@ -1138,6 +1138,7 @@
     s.clubRecordsStart = { season:s.season, week:s.week, legacy:s.season > 2026 || s.week > 0 || !!s.results?.length || !!s.cupResults?.length };
   }
 
+  const CLUB_LEGEND_RULE = { seasons:6, minApps:150, milestones:{apps:250, goals:120, assists:90, sheets:90} };
   function clubRecords(s, cid) {
     const c = s.clubs[cid];
     const honors = (s.honors || []).filter(h => h.winner === cid);
@@ -1153,7 +1154,10 @@
     }
     for (const h of honors) (seasons.get(h.season).cups ||= []).push(h.competition);
     const players = Object.entries(c.recordPlayers || {}).map(([id, r]) => ({ id:Number(id), ...r }));
-    const legends = players.filter(r => r.seasons >= 3 && (r.apps >= 100 || r.goals >= 50 || r.assists >= 40 || r.sheets >= 40))
+    const rule = CLUB_LEGEND_RULE;
+    const legends = players.filter(r => r.seasons >= rule.seasons && r.apps >= rule.minApps)
+      .map(r => ({...r, milestones:Object.keys(rule.milestones).filter(k => (k !== 'sheets' || r.pos === 'GK') && r[k] >= rule.milestones[k])}))
+      .filter(r => r.milestones.length)
       .sort((a,b) => b.apps-a.apps || b.seasons-a.seasons || a.id-b.id);
     return { seasons:[...seasons.values()].sort((a,b) => b.season-a.season), players, legends };
   }
@@ -4175,6 +4179,7 @@
   api.leaguePosition = leaguePosition;
   api.marketAvailability = marketAvailability;
   api.clubRecords = clubRecords;
+  api.CLUB_LEGEND_RULE = CLUB_LEGEND_RULE;
   api.rawOvr = rawOvr;
   api.seasonSteps = seasonSteps;
   api.legacyOvr = legacyOvr;

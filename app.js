@@ -127,12 +127,14 @@ function recordPlayerCell(r) {
 function recordPlayerTable(players, legends) {
   const sorted = legends ? players : [...players].filter(r => r[recordSort] > 0).sort((a,b) => b[recordSort]-a[recordSort] || b.apps-a.apps || a.id-b.id);
   const filters = Object.entries(recordMetrics).map(([key,label]) => `<button data-record-sort="${key}" aria-pressed="${recordSort===key}">${label}</button>`).join('');
-  const intro = legends ? '<p class="record-note">3시즌 이상 출전하고 통산 100경기, 50골, 40도움, 골키퍼 무실점 40경기 중 하나를 달성한 선수입니다. 최다 출장 순으로 표시합니다.</p>' : `<div class="record-filters" aria-label="순위 기준">${filters}</div>`;
+  const {seasons, minApps, milestones} = G.CLUB_LEGEND_RULE;
+  const labels = {apps:`${milestones.apps}경기 출장`, goals:`${milestones.goals}골`, assists:`${milestones.assists}도움`, sheets:`골키퍼 무실점 ${milestones.sheets}경기`};
+  const intro = legends ? `<p class="record-note">이 구단에서 ${seasons}시즌 이상 뛰고 통산 ${minApps}경기 이상 출전한 선수 중 ${Object.values(labels).join(', ')} 가운데 하나를 달성하면 선정됩니다. 최다 출장 순으로 표시합니다.</p>` : `<div class="record-filters" aria-label="순위 기준">${filters}</div>`;
   if (!sorted.length) return intro + `<p class="record-empty">${legends ? '아직 선정 기준을 달성한 선수가 없습니다.' : '이 항목에 기록된 선수가 없습니다.'}</p>`;
   let place = 0;
   const rows = sorted.slice(0, recordLimit).map((r,i) => {
     if (!i || r[recordSort] !== sorted[i-1][recordSort]) place = i+1;
-    const reasons = [r.apps>=100 && '100경기 출장',r.goals>=50 && '50골',r.assists>=40 && '40도움',r.sheets>=40 && '무실점 40경기'].filter(Boolean);
+    const reasons = legends ? r.milestones.map(k=>labels[k]) : [];
     return `<tr>${legends ? '' : '<td>'+place+'</td>'}<td>${recordPlayerCell(r)}</td><td>${r.seasons}시즌<small>${r.first}–${r.last}</small></td>${Object.keys(recordMetrics).map(k => `<td class="${!legends && k===recordSort ? 'record-value' : ''}">${k==='sheets' && r.pos!=='GK' ? '—' : r[k]}</td>`).join('')}${legends ? '<td>'+reasons.join(' · ')+'</td>' : ''}</tr>`;
   });
   return intro + `<div class="table-wrap record-scroll" tabindex="0" aria-label="구단 통산 선수 기록"><table class="record-table"><thead><tr>${legends ? '' : '<th>순위</th>'}<th>선수</th><th>출전 시즌</th><th>골</th><th>도움</th><th>출장</th><th>무실점</th>${legends ? '<th>선정 기록</th>' : ''}</tr></thead><tbody>${rows.join('')}</tbody></table></div>${sorted.length>recordLimit ? '<button class="secondary record-more" data-record-more>선수 더 보기</button>' : ''}`;
