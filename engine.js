@@ -3475,6 +3475,12 @@
     }
   }
   function promotionTie(s, squads, high, low, round, league) {
+    // Season-end auctions and loan buyouts can move starters after the last league lineup was set.
+    for (const club of [high.club, low.club]) {
+      if (club.lineup.some(id => player(s, id)?.club !== club.id)) {
+        club.lineup = autoLineup(s, club.id, club.tactics.formation, squads[club.id]);
+      }
+    }
     const first = simulateManaged(s, low.club.id, high.club.id, squads);
     const second = simulateManaged(s, high.club.id, low.club.id, squads);
     const aggregateHigh = first.ag + second.hg, aggregateLow = first.hg + second.ag;
