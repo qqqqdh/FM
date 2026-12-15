@@ -109,7 +109,12 @@
     // Ability drives commercial value; paying inflated wages never raises income.
     return round(Math.max(0, ratings.reduce((sum,n) => sum+n,0) / Math.max(18,ratings.length) - 75) * 1.75);
   }
-  const weeklyIncome = (s, home = false, cid = 0, squad = null) => round((s.leagues[s.clubs[cid].league].tier === 1 ? 5.5 + commercialBonus(s,cid,squad) : Math.max(1, leaguePayrollNorm(s, cid) * .95)) + (home ? homeGate(s,cid) : 0));
+  const FOURTH_WEEKLY_GRANT = 1.25;
+  function weeklyIncome(s, home = false, cid = 0, squad = null) {
+    const tier = s.leagues[s.clubs[cid].league].tier;
+    const broadcast = tier === 1 ? 5.5 + commercialBonus(s,cid,squad) : Math.max(1, leaguePayrollNorm(s,cid) * .95);
+    return round(broadcast + (tier === 4 ? FOURTH_WEEKLY_GRANT : 0) + (home ? homeGate(s,cid) : 0));
+  }
   const boardGrant = s => Math.round((100 + clamp(s.confidence, 0, 100) * 4) / s.leagues[0].tier ** 2);
   const summerOpen = s => s.week === s.totalWeeks && (s.summerWeek || 0) < 4;
   const windowOpen = s => s.week < 5 || (s.week >= 11 && s.week < 14) || summerOpen(s);
@@ -195,8 +200,63 @@
     let total=0,count=0;
     for(const c of s.clubs)if(c.league===li)for(const id of c.lineup){const p=player(s,id);if(p?.club===c.id){total+=ovr(p);count++;}}
     // Blend the country's baseline with visible current-XI ratings, never hidden potential.
-    const level=count?(base+total/count)/2:base;
+    const level=(count?(base+total/count)/2:base) + (league.prestige || 0);
     marketMemo?.levels.set(li,level);return level;
+  }
+  const INTERNATIONAL_WEIGHTS = { champions:1, 'afc-champions':1, europa:.7, 'club-world-cup':1.4 };
+  function initializeLeaguePrestige(s) {
+    if (s.leagues.every(l => l.prestige !== undefined)) return;
+    // Older saves retain past winners but only this season's full match results.
+    const majorCups = new Map(s.competitions.filter(c => Object.hasOwn(INTERNATIONAL_WEIGHTS,c.id)).map(c => [c.name,INTERNATIONAL_WEIGHTS[c.id]]));
+    const champions = new Map();
+    for (const h of s.honors || []) {
+      const age = s.season-h.season, weight = majorCups.get(h.competition);
+      if (!weight || age < 1 || age > 3 || !s.clubs[h.winner]) continue;
+      const flag = s.leagues[s.clubs[h.winner].league].flag;
+      champions.set(flag,(champions.get(flag)||0) + weight * .7 ** (age-1));
+    }
+    for (const l of s.leagues) l.prestige ??= round(Math.min(8,champions.get(l.flag)||0) * (l.tier===1 ? 1 : .25));
+  }
+  function updateLeaguePrestige(s) {
+    const scores = new Map(), entries = new Map();
+    const priorTiers = new Map((s.directorSeasons || []).filter(r=>r.season===s.season-1).map(r=>[r.club,r.tier]));
+    for (const move of s.promotionHistory || []) if (move.season===s.season-1) {
+      const old = s.leagues.find(l=>l.name===move.from);
+      if (old) priorTiers.set(move.club,old.tier);
+    }
+    for (const cup of s.competitions) {
+      const lower = cup.kind==='lower-continental', weight = lower ? .65 : Object.hasOwn(INTERNATIONAL_WEIGHTS,cup.id) ? INTERNATIONAL_WEIGHTS[cup.id] : 0;
+      if (!weight || !cup.results.length) continue;
+      const flags = new Set(cup.participants.map(id=>s.leagues[s.clubs[id].league].flag));
+      if (flags.size < 2) continue;
+      const representatives = new Map();
+      for (const [i,id] of cup.participants.entries()) {
+        const home = s.leagues[s.clubs[id].league];
+        const tier = lower ? (cup.qualifyingTiers?.[i] ?? priorTiers.get(id) ?? home.tier) : 1;
+        const league = s.leagues.find(l=>l.flag===home.flag && l.tier===tier);
+        if (league) representatives.set(id,league);
+      }
+      const played = new Set();
+      for (const m of cup.results) {
+        const home=representatives.get(m.h), away=representatives.get(m.a);
+        if (!home || !away) continue;
+        played.add(m.h); played.add(m.a);
+        const result = m.winner===m.h ? 1 : m.winner===m.a ? -1 : Math.sign(m.hg-m.ag);
+        const points = result * weight * (m.label==='결승' ? 3 : m.winner!=null ? 2 : 1);
+        scores.set(home,(scores.get(home)||0)+points);
+        scores.set(away,(scores.get(away)||0)-points);
+      }
+      for (const id of played) {
+        const league = representatives.get(id);
+        entries.set(league,(entries.get(league)||0)+1);
+      }
+    }
+    const performance = l => (scores.get(l)||0)/Math.max(1,entries.get(l)||0);
+    const top = new Map(s.leagues.filter(l=>l.tier===1).map(l=>[l.flag,performance(l)]));
+    for (const l of s.leagues) {
+      const change = performance(l) + (l.tier===1 ? 0 : .25*(top.get(l.flag)||0));
+      l.prestige = round(clamp((l.prestige||0)*.7 + change,-8,8));
+    }
   }
   function trackFourthSigning(s,p,club) {
     if (p && club && p.age<=23 && s.leagues[club.league].tier===4)
@@ -734,6 +794,7 @@
       s.competitions=s.competitions.filter(c=>!['lower-cup','lower-continental'].includes(c.kind));
       addLowerCups(s,lowerQualifiers(s,true));
     }
+    initializeLeaguePrestige(s);
     requestRetirements(s);
     const needsObjectives=s.clubs.slice(1).some(c=>!c.objective);
     if (needsObjectives || s.week===0 && !s.clubs.some(c=>c.played) && s.clubs.slice(1).some(c=>c.openingSeason!==s.season))
@@ -1072,10 +1133,12 @@
   }
   function wageDemand(s, p, buyer = 0) {
     const level=leagueMarketLevel(s,s.clubs[buyer].league);
-    const gap = p.club>=0?Math.max(0,(leagueMarketLevel(s,s.clubs[p.club].league)-level)/8):0;
+    const originLevel = p.club>=0 ? leagueMarketLevel(s,s.clubs[p.club].league) : level;
+    const gap = Math.max(0,(originLevel-level)/8);
     const premium = gap * detail(p).ambition / 100 * .8;
+    const discount = Math.min(.12, Math.max(0,level-originLevel) / 8 * p.ambition / 100 * .08);
     const base = p.club === -1 ? Math.max(marketWage(p) * .7, wage(p) * (1 - clamp((marketTick(s) - (p.freeSince ?? marketTick(s))) * .025, 0, .5))) : Math.max(wage(p), marketWage(p));
-    return { gap, premium, salary: round(base * (1 + premium)) };
+    return { gap, premium, discount, salary: round(base * (1 + premium - discount)) };
   }
   function deal(s, id, cash, swapId = null, loan = false, salary = null, optionPrice = null, academy = false) {
     if (s.pending) return { ok: false, message: '진행 중인 경기를 먼저 마쳐 주세요.' };
@@ -2092,7 +2155,7 @@
     const carryover = account?.carryover || 0, income = account?.income || 0, spent = account?.amount || 0;
     const budget = round(Math.max(0,total+carryover+income-spent)), baseWage = Math.max(.18,2.2*Math.sqrt(scale)*size/tier**1.4);
     // Spare cash lifts the wage ceiling (up to 2.5x the league norm), so saved-up clubs can afford better players.
-    return {budget,baseBudget:total,carryover,income,spent,wages:account?.wages||0,wage:round(baseWage+Math.min(baseWage*1.5,budget/1500))};
+    return {budget,baseBudget:total,carryover,income,spent,wages:account?.wages||0,wage:round(baseWage+Math.min(baseWage*1.5,budget/(tier===4?240:1500)))};
   }
   function clubMarketCapacity(s, club) {
     const level=leagueMarketLevel(s,club.league),rating=Math.min(MAX_OVR,Math.round(level+20+Math.max(0,level-74)+(club.objective==='promotion'?4:0)));
@@ -2274,7 +2337,16 @@
     const offers=s.clubs.slice(1).map(c=>{const affiliate=reserveParent(s,c)?.id===0, reserve=reserveName(c.name)&&p.age<=20, salary=round(wage(p)*(100-wageShare)/100), squad=squads[c.id], extra=s.leagues[c.league].tier>=3&&squad.filter(q=>q.loan).length<2, outgoing=squad.length>=(extra?27:25)?squad.filter(q=>detail(q).position===detail(p).position&&!q.retired&&!q.loan&&squad.filter(x=>x.pos===q.pos&&available(x)).length>(q.pos==='GK'?1:3)&&ovr(q)<ovr(p)).sort((a,b)=>ovr(a)-ovr(b))[0]:null, availableSquad=outgoing?squad.filter(q=>q!==outgoing):squad, remaining=s.fixtures.slice(s.week===s.totalWeeks?0:s.week).filter(round=>round.some(match=>match.includes(c.id))).length*90, score=minutes>remaining?null:reserve&&availableSquad.length<(extra?27:25)&&salary<=clubMarketCapacity(s,c).wage?(affiliate?100:25):recruitmentScore(s,p,c,availableSquad,salary,true);return {club:c.id,score:score===null?null:score+wageShare/25,fee:Math.max(1,Math.ceil(value(p)*(affiliate?.1:.2))),purchasePrice:Math.max(1,Math.round(value(p)*1.05)),affiliate,outgoing:outgoing?.id};}).filter(o=>o.score!==null&&o.fee<=clubMarketCapacity(s,s.clubs[o.club]).budget).sort((a,b)=>Number(b.affiliate)-Number(a.affiliate)||b.score-a.score||a.club-b.club);
     const flag=s.leagues[s.clubs[0].league].flag;
     const fourth=p.age<=23?offers.filter(o=>s.leagues[s.clubs[o.club].league].tier===4).sort((a,b)=>Number(s.leagues[s.clubs[b.club].league].flag===flag)-Number(s.leagues[s.clubs[a.club].league].flag===flag)||b.score-a.score).slice(0,2):[];
-    return [...offers.filter(o=>!fourth.includes(o)).slice(0,8-fourth.length),...fourth];
+    const shortlist=[...offers.filter(o=>!fourth.includes(o)).slice(0,8-fourth.length),...fourth];
+    for (const offer of shortlist) {
+      if (s.leagues[s.clubs[offer.club].league].tier!==4) continue;
+      const weeks=s.week===s.totalWeeks ? s.totalWeeks : s.totalWeeks-s.week;
+      const otherOptions=squads[offer.club].reduce((sum,q)=>sum+(q.loan?.purchasePrice||0),0);
+      const funds=auctionAvailable(s,offer.club)-offer.fee-otherOptions+weeks*FOURTH_WEEKLY_GRANT*.5;
+      offer.optionLimit=Math.max(0,Math.floor(funds));
+      offer.purchasePrice=Math.min(offer.purchasePrice,offer.optionLimit) || null;
+    }
+    return shortlist;
   }
   function loanOut(s, id, buyer, optionPrice = null, wageShare = 0, minutes = 0, penaltyPercent = 0) {
     const p=player(s,id)||s.academy.find(p=>p.id===Number(id)), academy=p?.club===-2;
@@ -2285,7 +2357,8 @@
     const offer=loanOffers(s,id,wageShare,minutes).find(o=>o.club===Number(buyer));
     if(!offer)return {ok:false,message:'상대 구단이 포지션 수요·주급·등록 인원을 검토한 뒤 임대를 거절했습니다.'};
     if(optionPrice!==null&&(!Number.isFinite(optionPrice)||optionPrice<=0))return {ok:false,message:'완전이적 옵션 금액을 확인하세요.'};
-    if(optionPrice!==null&&optionPrice>Math.ceil(value(p)*1.25))return {ok:false,purchaseCounter:offer.purchasePrice,message:`${s.clubs[offer.club].name}의 역제안: 완전이적 옵션 ${offer.purchasePrice}억 원에 합의할 수 있습니다.`};
+    if(optionPrice!==null&&offer.optionLimit===0)return {ok:false,message:'이 구단은 영입 자금이 부족해 완전이적 옵션 없이 임대를 원합니다.'};
+    if(optionPrice!==null&&(optionPrice>Math.ceil(value(p)*1.25)||optionPrice>(offer.optionLimit??Infinity)))return {ok:false,purchaseCounter:offer.purchasePrice,message:`${s.clubs[offer.club].name}의 역제안: 완전이적 옵션 ${offer.purchasePrice}억 원에 합의할 수 있습니다.`};
     if(offer.outgoing)movePlayer(s,player(s,offer.outgoing),-1);
     spendTransferBudget(s,offer.club,offer.fee);
     discardAuction(s,p.id,'cancelled');
@@ -2320,7 +2393,8 @@
     const outgoing=squad.length>25?squad.filter(q=>q!==p&&!q.loan&&detail(q).position===detail(p).position&&canRelease(s,q.id)&&ovr(q)<ovr(p)).sort((a,b)=>ovr(a)-ovr(b))[0]:null;
     if(squad.length>26||squad.length>25&&!outgoing)return {reason:'no_squad_need'};
     const capacity=clubMarketCapacity(s,club), salary=wageDemand(s,p,buyer).salary;
-    if(loan.purchasePrice>capacity.budget)return {reason:'insufficient_budget'};
+    const penalty=s.week===s.totalWeeks ? loanPromisePenalty(s,p) : 0;
+    if(round(loan.purchasePrice+penalty)>auctionAvailable(s,buyer))return {reason:'insufficient_budget'};
     if(salary>capacity.wage||squad.filter(q=>q!==p&&q!==outgoing).reduce((n,q)=>n+wage(q),0)+salary>capacity.wage*25)return {reason:'wage_too_high'};
     if(ovr(p)>capacity.rating||recruitmentScore(s,p,club,squad.filter(q=>q!==p&&q!==outgoing),salary,true)===null)return {reason:'no_squad_need'};
     return {reason:null,outgoing,salary};
@@ -2330,11 +2404,11 @@
     s.loanDecisions ||= [];
     s.loanDecisions.push({player:p.id,from:loan.owner,to:p.club,loanSeason:loan.contractSeason??loan.startSeason??null,season:s.season,week:s.week,startOvr:loan.startOvr??null,endOvr:ovr(p),ovrGrowth:loan.startOvr==null?null:ovr(p)-loan.startOvr,startPotential:loan.startPotential??null,loanMinutes:loanStat(s,p,'minutes'),option:loan.purchasePrice,marketValue:value(p),decision,reason,checks:loan.buyoutChecks||{}});
   }
-  function buyLoanPlayer(s, id) {
+  function buyLoanPlayer(s, id, expiry = false) {
     const p=player(s,id), loan=p?.loan;
-    if(s.pending||!windowOpen(s)||!loan||loan.purchasePrice==null)return {ok:false,message:'이적시장에 합의된 완전이적 옵션을 행사할 수 있습니다.'};
+    if(s.pending||(!expiry&&!windowOpen(s))||!loan||loan.purchasePrice==null)return {ok:false,message:'이적시장에 합의된 완전이적 옵션을 행사할 수 있습니다.'};
     if(transferLocked(s,id))return {ok:false,message:transferLockedMessage};
-    if(p.club===0&&s.budget<loan.purchasePrice)return {ok:false,message:'완전이적 옵션을 행사할 예산이 부족합니다.'};
+    if(p.club===0&&auctionAvailable(s,0)<loan.purchasePrice)return {ok:false,message:'완전이적 옵션을 행사할 예산이 부족합니다.'};
     const buyer=p.club,price=loan.purchasePrice,owner=loan.owner,assessment=buyoutAssessment(s,p),outgoing=assessment.outgoing;
     if(assessment.reason)return {ok:false,message:'완전 영입 전에 출전 시간·가격·선수단·예산 조건을 충족해야 합니다.'};
     if(buyer!==0){
@@ -2494,12 +2568,16 @@
     aiTransfers(s); fixLineups(s); makeOffer(s); s.news = s.news.slice(0, 30);
     return featured;
   }
-  function settleLoanPromise(s,p) {
+  function loanPromisePenalty(s,p) {
     const loan = p.loan;
-    if (!loan || loan.until > s.season + 1 || !loan.minutes || !loan.penaltyPercent || !loan.fee) return;
+    if (!loan || loan.until > s.season + 1 || !loan.minutes || !loan.penaltyPercent || !loan.fee) return 0;
     const played = loanStat(s,p,'minutes');
-    if (played >= loan.minutes) return;
-    const penalty = round(loan.fee * loan.penaltyPercent / 100);
+    return played >= loan.minutes ? 0 : round(loan.fee * loan.penaltyPercent / 100);
+  }
+  function settleLoanPromise(s,p) {
+    const loan=p.loan, penalty=loanPromisePenalty(s,p);
+    if (!penalty) return;
+    const played=loanStat(s,p,'minutes');
     recordPlayerCost(p,p.club,'otherPaid',penalty);
     recordPlayerCost(p,loan.owner,'otherReceived',penalty);
     spendTransferBudget(s,p.club,penalty);
@@ -2747,13 +2825,16 @@
       if(job){job.played+=club.played;job.points+=club.pts;job.bestRank=Math.min(job.bestRank??Infinity,club.lastSeason.rank);}
       s.coachSeasons.push({club:club.id,coachId:club.coachId,season:s.season,leagueSize:groupSize.get(club.id),rank:club.lastSeason.rank,expectedRank:expected.get(club.id),expectationSource:hasOpening(club)?'opening':'legacy_estimate',objective:club.objective,coachStyle:club.coachStyle,coachSince:club.coachSince,formation:club.tactics.formation,pts:club.pts,played:club.played});
     }
+    withMarketMemo(()=>{
+      for(const p of s.players.filter(p=>p.loan?.purchasePrice!=null&&(p.loan.until<=s.season+1||p.loan.academy&&p.age>=23))){
+        const reason=p.club===0?'player_declined':buyoutAssessment(s,p).reason;
+        if(!reason && buyLoanPlayer(s,p.id,true).ok)continue;
+        recordLoanDecision(s,p,'rejected',reason||'not_evaluated');
+      }
+    });
     settleLoanPromises(s);
-    for(const p of s.players.filter(p=>p.loan?.purchasePrice!=null&&(p.loan.until<=s.season+1||p.loan.academy&&p.age>=23))){
-      const loan=p.loan;
-      const reason=p.club===0?'player_declined':buyoutAssessment(s,p).reason||'not_evaluated';
-      recordLoanDecision(s,p,'rejected',reason);
-    }
     carryAIMarketBudgets(s);
+    updateLeaguePrestige(s);
     resolvePromotions(s);
     const grant = boardGrant(s);
     const finishedSeason = s.season;
@@ -2949,6 +3030,7 @@
       }
       const groupRounds=lowerGroupRounds(groups),finalists=qualifierSlots.reduce((n,x)=>n+x,0);
       const cup={id:`lower-continent-${region}`,name:`${label} 하부리그 컵`,kind:'lower-continental',formatVersion:2,phase:'groups',country:region,participants,groups,groupRounds,qualifierSlots,weeks:weeks.slice(0,6+Math.ceil(Math.log2(finalists))),round:0,nextWeek:weeks[0],next:groupRounds[0],results:[],winner:null};
+      cup.qualifyingTiers=entries.map(q=>q.tier);
       s.competitions.push(cup);
       participants.forEach(id=>payLowerCup(s,cup,id,4,'지역 예선 참가금'));
     }
@@ -3738,6 +3820,8 @@
   }
   function validSave(s) {
     try {
+      if(s.leagues.some(l=>l.prestige!==undefined && (!Number.isFinite(l.prestige)||Math.abs(l.prestige)>8)))return false;
+      if(s.competitions.some(c=>c.qualifyingTiers!==undefined && (c.kind!=='lower-continental'||!Array.isArray(c.qualifyingTiers)||c.qualifyingTiers.length!==c.participants.length||c.qualifyingTiers.some(t=>t!==3&&t!==4))))return false;
       if(!validDirectors(s)||!validTransferAuctions(s))return false;
       if(s.clubs.some(c=>c.fourthYouthParity!==undefined && ![0,1].includes(c.fourthYouthParity)))return false;
       const tracking=s.costTrackingStart;
@@ -3888,7 +3972,7 @@
       return validSave(upgraded) ? upgraded : null;
     } catch { return null; }
   }
-  const api = { loanStat, MAX_OVR, upgradeLimit, clubFacilities, manageAIFacilities, clubMarketCapacity, commercialBonus, homeGate, cupNeutral, cupMatchIncome, weeklyIncome, weeklyWages, boardGrant, summerOpen, advanceSummerWeek, transferWindowLabel, loyalty, outsideOffer, loanOffers, loanOut, exerciseLoanOption, aiContractMarket, trainingCompensation, marketWage, contractDemand, seniorMinutes, prospectFactor, upgradeCost, facilityUpkeep, cupMatchPrize, cupWinnerPrize, defaultInstruction, tacticalPosition, setTarget, tacticPlan, DETAILS, POSITIONS, POSITION_GROUPS, SLOTS, INSTRUCTIONS, newGame, roster, ovr, value, wage, payroll, windowOpen, player, available, autoLineup, standings, leagueGroups, nextFixture, remainingLeagueGames, canRelease, setTactics, applyTacticPreset, setLineup, askingPrice, reserveName, reserveParent, deal, acceptOffer, toggleTransferList, getTransferOffers, sellPlayer, negotiateSale, contractTerminationPenalty, terminateContract, strength, startMatch, substitute, playWeek, nextSeason, validSave, importSave, promote, promoteReserve, demote, joinYouthLeague, renew, scout, upgrade, talk, groupTable, asianOrder, worldClubOrder, detail, upgradeSave, suitability, lineupScore, wageDemand, advanceMinute, setInstruction, matchPositions, autoWeek, filterPlayers, CLUBS, LEAGUES, FORMATIONS };
+  const api = { loanStat, MAX_OVR, FOURTH_WEEKLY_GRANT, upgradeLimit, clubFacilities, manageAIFacilities, clubMarketCapacity, commercialBonus, homeGate, cupNeutral, cupMatchIncome, weeklyIncome, weeklyWages, boardGrant, summerOpen, advanceSummerWeek, transferWindowLabel, loyalty, outsideOffer, loanOffers, loanOut, exerciseLoanOption, aiContractMarket, trainingCompensation, marketWage, contractDemand, seniorMinutes, prospectFactor, upgradeCost, facilityUpkeep, cupMatchPrize, cupWinnerPrize, defaultInstruction, tacticalPosition, setTarget, tacticPlan, DETAILS, POSITIONS, POSITION_GROUPS, SLOTS, INSTRUCTIONS, newGame, roster, ovr, value, wage, payroll, windowOpen, player, available, autoLineup, standings, leagueGroups, nextFixture, remainingLeagueGames, canRelease, setTactics, applyTacticPreset, setLineup, askingPrice, reserveName, reserveParent, deal, acceptOffer, toggleTransferList, getTransferOffers, sellPlayer, negotiateSale, contractTerminationPenalty, terminateContract, strength, startMatch, substitute, playWeek, nextSeason, validSave, importSave, promote, promoteReserve, demote, joinYouthLeague, renew, scout, upgrade, talk, groupTable, asianOrder, worldClubOrder, detail, upgradeSave, suitability, lineupScore, wageDemand, advanceMinute, setInstruction, matchPositions, autoWeek, filterPlayers, CLUBS, LEAGUES, FORMATIONS };
   api.resolveRetirement = resolveRetirement;
   api.ATTACK_PATTERNS = ATTACK_PATTERNS;
   api.TACTICAL_PHASES = TACTICAL_PHASES;

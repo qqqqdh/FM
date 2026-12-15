@@ -41,7 +41,7 @@ function marketFiltersUI() {
 }
 function wageOfferUI(p) {
   const d=G.wageDemand(state,p);
-  return `<div class="tip">${d.gap ? `상위리그 열망 ${p.ambition}/100 · ${d.gap}단계 아래 리그로 이동하므로 주급 ${Math.round(d.premium*100)}% 보상 요구` : '선수 개인 계약 · 주급은 매주 구단 자금에서 지출됩니다.'}<br>요구 주급 ${d.salary.toFixed(2)}억 / 현재 ${G.wage(p).toFixed(2)}억</div><label class="field-label" for="bid-salary">선수에게 제안할 주급 (억)</label><input id="bid-salary" name="salary" type="number" min="0" step="0.01" value="${G.wage(p).toFixed(2)}" required>`;
+  return `<div class="tip">${d.gap ? `상위리그 열망 ${p.ambition}/100 · ${(d.gap*8).toFixed(1)}점 낮은 리그로 이적 시 주급 ${Math.round(d.premium*100)}% 보상 요구` : d.discount ? `상위리그 이적 선호 · 요구 주급 ${(d.discount*100).toFixed(1)}% 인하` : '선수 개인 계약 · 주급은 매주 구단 자금에서 지출됩니다.'}<br>요구 주급 ${d.salary.toFixed(2)}억 / 현재 ${G.wage(p).toFixed(2)}억</div><label class="field-label" for="bid-salary">선수에게 제안할 주급 (억)</label><input id="bid-salary" name="salary" type="number" min="0" step="0.01" value="${d.salary.toFixed(2)}" required>`;
 }
 function instructionFields(slot) {
   if (!state.instructions) G.upgradeSave(state);
