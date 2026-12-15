@@ -249,9 +249,18 @@ function negotiate(id,loanOnly=false) {
   if (p.club > 0 && G.reserveParent(state,state.clubs[p.club])?.id === 0) { profile(id); return; }
   if (p.loan) { toast('임대 중인 선수는 합의된 완전이적 옵션으로만 영입할 수 있습니다.'); return; }
   if (!G.windowOpen(state) && p.club !== -1) { toast(G.transferWindowLabel(state)); return; }
+  const locked=G.transferLocked(state,id);
+  if(locked&&p.club===-1){toast('이 선수는 다음 이적시장부터 다시 영입할 수 있습니다.');return;}
+  loanOnly ||= locked;
   if(p.club>0&&!loanOnly){auctionModal(id);return;}
   const training=G.trainingCompensation(state,p);
   modal(`<span class="eyebrow">TRANSFER NEGOTIATION</span><h2>다음 퍼즐을 맞출 시간.</h2><div class="negotiation-player">${badge(p.club)}<div><strong>${esc(p.name)} ${playerPosition(p)}</strong><span>${esc(state.clubs[p.club]?.name || '자유 계약')} · ${p.age}세</span></div>${rating(p)}</div><form id="deal-form" data-player="${p.id}"><div class="detail-rows"><p>구단의 예상 요구액<b>${cash(G.askingPrice(state, id))}</b></p>${training?`<p>유스 육성 보상금 · ${esc(state.clubs[training.club].name)}<b>${cash(training.fee)}</b></p>`:''}<p>사용 가능 예산<b>${cash(state.budget)}</b></p></div>${wageOfferUI(p)}<label class="field-label" for="transfer-type">계약 방식</label><select id="transfer-type" name="type"><option value="permanent">완전 이적</option>${p.club>=0?'<option value="loan">시즌 임대 · 요구액 20% + 주급 부담</option>':''}</select><label class="field-label" for="swap-player">트레이드 선수 <span>선택 사항</span></label><select id="swap-player" name="swap" ${p.club===-1?'disabled':''}><option value="">현금으로만 영입</option>${G.roster(state).filter(x => G.canRelease(state, x.id)).map(x => `<option value="${x.id}">${esc(x.name)} · ${x.pos} · OVR ${G.ovr(x)} · 인정 가치 ${Math.floor(G.value(x) * .85)}억</option>`).join('')}</select><label class="field-label" for="bid-cash">현금 제안 <span>억 원</span></label><input id="bid-cash" name="cash" type="number" min="0" max="${Math.max(0, state.budget)}" step="0.1" value="${p.club===-1?0:Math.min(Math.floor(state.budget), G.value(p))}" required><p class="field-help">교환 선수는 시장 가치의 85%를 인정받습니다. 상대 구단은 현금과 선수의 합산 가치로 판단합니다.</p>${optionControls(G.askingPrice(state,p.id),true)}${p.age<=23&&!G.reserveName(me().name)?'<label class="field-label" id="academy-signing"><input type="checkbox" name="academy"> 영입 후 유스로 바로 등록 (23세 이하)</label>':''}<div id="deal-feedback" role="status"></div><button class="primary full" type="submit">영입 제안 보내기${icon('arrow')}</button></form>`);
+  if(loanOnly){
+    const type=$('#transfer-type');
+    type.value='loan';
+    if(locked)type.querySelector('[value="permanent"]').disabled=true;
+    type.dispatchEvent(new Event('change',{bubbles:true}));
+  }
 }
 function choosePlayer(slot) {
   if (state.pending) { openLive(); return; }
@@ -284,7 +293,7 @@ document.addEventListener('click', event => {
   if (b.matches('a.brand')) { event.preventDefault(); page = 'overview'; render(); }
   else if (b.dataset.page) { page = b.dataset.page; selectedSlot = null; render(); window.scrollTo(0, 0); }
   else if (b.dataset.negotiate) negotiate(Number(b.dataset.negotiate));
-  else if(b.dataset.negotiateLoan){negotiate(Number(b.dataset.negotiateLoan),true);$('#transfer-type').value='loan';$('#transfer-type').dispatchEvent(new Event('change',{bubbles:true}));}
+  else if(b.dataset.negotiateLoan)negotiate(Number(b.dataset.negotiateLoan),true);
   else if(b.dataset.auction)auctionModal(Number(b.dataset.auction));
   else if(b.dataset.auctionNext){const id=Number(b.dataset.auctionNext),r=G.advanceTransferAuction(state,id);save();render();if(G.auctionOf(state,id))auctionModal(id);else closeModal();toast(r.message);}
   else if(b.dataset.auctionWithdraw){const id=Number(b.dataset.auctionWithdraw),r=G.withdrawTransferBid(state,id);save();render();auctionModal(id);toast(r.message);}
