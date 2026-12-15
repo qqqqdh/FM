@@ -832,10 +832,19 @@ async function initialize() {
   else await save();
 }
 let gameOfficeReady, gameOfficeQueue=Promise.resolve(), gameOfficeOwner=false;
+function batchOfficeReply({action,revision}) {
+  const read=action==='load'||action==='sync',checkpoint=batchOfficeCheckpoint;
+  const reply={ok:read,linked:true,activity:'게임 연속 진행 중',message:read?'완료된 주차의 기록을 표시합니다.':'게임의 연속 진행이 끝나면 다시 실행해 주세요.'};
+  if(!checkpoint)return {...reply,waiting:true};
+  if(action==='sync'&&revision===checkpoint.revision)return {...reply,unchanged:true};
+  return {...reply,career:checkpoint,revision:checkpoint.revision};
+}
 function gameOfficeRequest(request) {
+  if(batchRunning)return Promise.resolve(batchOfficeReply(request));
   const result=gameOfficeQueue.then(async()=>{
     await gameOfficeReady;
     await saveQueue;
+    if(batchRunning)return batchOfficeReply(request);
     const {action,value,revision}=request;
     const reply=(ok,message,extra)=>({ok,message,linked:true,career:officeOverview(state,saveToken),revision:saveToken,...extra});
     try {

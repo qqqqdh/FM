@@ -55,6 +55,20 @@
       <label class="field">진행 횟수 <select id="count"><option value="1">1회</option><option value="4">4회</option><option value="10">10회</option></select></label>
       <div class="actions"><button id="advance" disabled>다음 주 진행</button><button id="stop" hidden>이번 진행 후 중지</button></div></section></div>
     <section class="card"><h2>최근 매크로 결과</h2><p id="result">실행 기록이 없습니다.</p><p id="waiting-reasons" hidden></p><ul id="moves"></ul></section>
+    <section class="card loan-report"><h2 id="loan-heading">임대 선수 리그 성적</h2>
+      <p id="loan-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="loan-heading"><table><thead><tr>
+        <th>선수</th><th>임대 구단</th><th>경기</th><th>선발</th><th>출전 시간</th><th>약속</th><th>골</th><th>도움</th><th>무실점</th><th>상태</th>
+      </tr></thead><tbody id="loan-rows"></tbody></table></div>
+      <nav class="report-pages" id="loan-pages" aria-label="임대 성적 페이지"><button id="loan-prev">이전</button><span id="loan-page"></span><button id="loan-next">다음</button></nav>
+    </section>
+    <section class="card loan-report"><h2 id="option-heading">완전이적 옵션 기록</h2>
+      <p id="option-count"></p>
+      <div class="loan-scroll" tabindex="0" aria-labelledby="option-heading"><table><thead><tr>
+        <th>선수</th><th>임대 구단</th><th>옵션 금액</th><th>약정 시점</th><th>행사 시점</th><th>상태</th>
+      </tr></thead><tbody id="option-rows"></tbody></table></div>
+      <nav class="report-pages" id="option-pages" aria-label="완전이적 옵션 페이지"><button id="option-prev">이전</button><span id="option-page"></span><button id="option-next">다음</button></nav>
+    </section>
     <p id="status" role="status" aria-live="polite">저장소를 열고 있습니다.</p>
   </main>
 </body>

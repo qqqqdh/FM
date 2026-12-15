@@ -52,7 +52,7 @@ function instructionModal(slot) {
   modal(`<span class="eyebrow">INDIVIDUAL INSTRUCTIONS</span><h2>${esc(p.name)} · ${G.SLOTS[me().tactics.formation][slot]}</h2><div class="manager-filters">${instructionFields(slot)}</div>${targetFields(slot)}<p>안으로 좁히기는 중앙 지원과 볼 소유를, 오버랩은 측면 공격을 강화합니다. 적극적인 전진은 공격에 힘을 더하고 수비 복귀 공간을 남깁니다. 패스와 압박도 경기력에 반영됩니다.</p><p class="muted">지시는 전술 자리별로 저장되어 교체 선수에게 이어집니다.</p><button class="primary" data-action="close">완료</button>`);
 }
 
-let batchRunning=false, batchStop=false;
+let batchRunning=false, batchStop=false, batchOfficeCheckpoint=null;
 function remainingLeagueGames() { return G.remainingLeagueGames(state); }
 function batchDialog() {
   if (state.pending || batchRunning) return;
@@ -70,6 +70,8 @@ async function runBatch(restOnly = false) {
   modal(`<h2>${restOnly?'다음 경기까지 일정을 진행합니다':'수석코치가 경기를 진행합니다'}</h2><p id="batch-progress" role="status">일정 확인 중…</p><div id="batch-results"></div><button class="secondary" data-manager="batch-stop">진행 중지</button>`);
   const results=[];
   try {
+    batchOfficeCheckpoint=saveStatus==='자동 저장됨'?officeOverview(state,saveToken):null;
+    await new Promise(resolve=>setTimeout(resolve,0));
     while (!batchStop && completed<count && state.week<state.totalWeeks && (!restOnly || !G.nextFixture(state))) {
       const cupStart=state.cupResults.length, weekStart=state.week, m=G.autoWeek(state); if (!m) break;
       weeks+=state.week-weekStart;
@@ -83,12 +85,13 @@ async function runBatch(restOnly = false) {
       render(); $('#batch-progress').textContent=`${restOnly?'휴식 일정 처리 중':`${completed}/${count}경기 완료`} · 컵 ${cups}경기 · ${weeks}주 진행`;
       $('#batch-results').innerHTML=results.map(r=>`<p>${r}</p>`).join('');
       if (!await save()) { failed=true; break; }
+      batchOfficeCheckpoint=officeOverview(state,saveToken);
       // Hidden pages throttle timers (up to a minute per tick); a message yield keeps the batch going and still lets the stop button through.
       await new Promise(resolve=>{ if(!document.hidden) return setTimeout(resolve,120); const channel=new MessageChannel(); channel.port1.onmessage=()=>resolve(); channel.port2.postMessage(null); });
     }
   } catch (err) { failed=true; toast('자동 진행 오류: ' + (err.stack || err.message)); }
   finally {
-    batchRunning=false;
+    batchRunning=false;batchOfficeCheckpoint=null;
     const ended=state.week>=state.totalWeeks, leagueEnded=!remainingLeagueGames();
     $('#batch-progress').textContent=`${restOnly?'휴식 일정 처리':`${completed}경기 완료`} · 컵 ${cups}경기 · ${weeks}주 진행${failed?' · 오류로 중단됨':batchStop?' · 중지됨':ended?' · 시즌 종료':leagueEnded?' · 우리 팀 리그 일정 완료':''}`;
     if (ended && !failed) $('#modal h2').textContent=`${state.season} 시즌 일정이 끝났습니다`;

@@ -3,21 +3,25 @@ importScripts('./world.js','./engine.js','./career-storage.js','./youth-office-a
 let career=null,unsaved=false,queue=Promise.resolve();
 const channel=typeof BroadcastChannel==='function'?new BroadcastChannel(officeChannelName):null;
 function askGame(request) {
-  return new Promise((resolve,reject)=>{
+  return new Promise(resolve=>{
     const id=crypto.getRandomValues(new Uint32Array(4)).join('-');
     let sent=false,timeout;
-    function disconnected(){finish();reject(new Error('게임 연결이 끊겼습니다. 최신 진행 상황을 확인한 뒤 다시 실행해 주세요.'));}
+    function delayed(){
+      finish();
+      resolve({ok:false,waiting:true,linked:true,message:sent&&!['load','sync'].includes(request.action)?
+        '게임에서 작업 결과를 확인하고 있습니다.':'게임 응답 대기 중 · 마지막 저장 기록을 표시합니다.'});
+    }
     const hello=()=>channel.postMessage({type:'hello',id});
     function finish() {clearTimeout(timeout);clearInterval(interval);channel.removeEventListener('message',receive);}
     function receive({data}) {
       if(data?.id!==id)return;
       if(data.type==='ready'&&!sent) {
-        sent=true;clearInterval(interval);clearTimeout(timeout);timeout=setTimeout(disconnected,180000);
+        sent=true;clearInterval(interval);clearTimeout(timeout);timeout=setTimeout(delayed,['load','sync'].includes(request.action)?7000:180000);
         channel.postMessage({type:'command',id,request});
       } else if(data.type==='reply') {finish();resolve(data.result);}
     }
     const interval=setInterval(hello,400);
-    timeout=setTimeout(disconnected,6000);
+    timeout=setTimeout(delayed,6000);
     channel.addEventListener('message',receive);hello();
   });
 }

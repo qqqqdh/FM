@@ -15,3 +15,7 @@ header,.career,.actions,.files{display:flex;align-items:center;justify-content:s
 .rule-grid input,.rule-select select{min-width:0;width:100%;background:white;border:1px solid #a3b2a8;border-radius:6px;padding:7px 8px;font:inherit;color:#172820}
 .rule-select{margin:8px 0}.rule-grid input:disabled,.rule-select select:disabled{opacity:.5}
 #rule-hint{font-size:13px;margin:6px 0 0}
+.loan-report{margin-top:16px}.loan-scroll{overflow-x:auto}.loan-report table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.loan-report th,.loan-report td{padding:8px;border-bottom:1px solid #e1e7e1;text-align:right}
+.loan-report th{color:#395947;background:#f3f6f2}.loan-report th:nth-child(-n+2),.loan-report td:nth-child(-n+2){text-align:left}
+.report-pages{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:10px;font-size:13px}

@@ -4,6 +4,7 @@ let current=null,busy=true,unsaved=false,remaining=0,queuedAction='load',worker;
 const externalOffice=document.documentElement.hasAttribute('data-desktop-link');
 let remote=externalOffice&&localStorage.getItem('touchline-office-source')!=='local';
 let revision=null,checking=false,linked=false,connected=false,generation=0,operation=0;
+let gameActivity='';
 const ruleForm=el('rules-form'),fields=ruleForm.elements;
 let draftBase=null,displayedRules=null;
 function ruleKey(c) {
@@ -56,20 +57,62 @@ function status(text,error=false) {
   el('status').textContent=text;
   el('status').classList.toggle('problem',error);
 }
+const reportPages={loan:0,option:0},rowsPerPage=25;
+let renderedCareer,reportSeason='';
+function reportTable(id,rows,columns) {
+  const pages=Math.max(1,Math.ceil(rows.length/rowsPerPage)),page=reportPages[id]=Math.min(reportPages[id],pages-1);
+  const body=el(id+'-rows');
+  body.replaceChildren(...rows.slice(page*rowsPerPage,(page+1)*rowsPerPage).map(row=>{
+    const tr=document.createElement('tr');
+    for(const value of columns(row)){const td=document.createElement('td');td.textContent=value??'—';tr.append(td);}
+    return tr;
+  }));
+  body.closest('.loan-scroll').hidden=!rows.length;
+  el(id+'-pages').hidden=pages<=1;el(id+'-page').textContent=(page+1)+' / '+pages;
+  el(id+'-prev').disabled=page===0;el(id+'-next').disabled=page+1>=pages;
+}
+function reportDate(season,week,summer){
+  if(season==null)return '기록 없음';
+  return season+'시즌'+(week==null?'':summer?' 여름 '+summer+'주':' '+week+'R');
+}
+function renderLoanReports(c,force=false) {
+  if(!force&&renderedCareer===c)return;
+  renderedCareer=c;
+  const key=c?.name+' / '+c?.season;
+  if(key!==reportSeason){reportPages.loan=reportPages.option=0;reportSeason=key;}
+  const rows=c?.seasonLoans||[],prefix=c?c.season+'시즌 ':'';
+  el('loan-heading').textContent=prefix+'임대 선수 리그 성적';
+  el('option-heading').textContent=prefix+'완전이적 옵션 기록';
+  el('loan-count').textContent=rows.length?`우리 구단에서 보낸 임대 선수 ${rows.length}명 · 출전 시간순`:'이번 시즌에 기록된 임대 선수가 없습니다.';
+  const minutes=n=>n==null?'—':n.toLocaleString('ko-KR')+'분';
+  reportTable('loan',rows,r=>[r.name,r.club,r.stats.matches,r.stats.starts,minutes(r.stats.minutes),minutes(r.promised),
+    r.stats.goals,r.stats.assists,r.pos==='GK'?r.stats.cleanSheets:null,r.boughtWeek==null?'임대 중':'완전이적 완료']);
+  const options=rows.filter(r=>r.price>0&&(r.signedSeason===c.season||r.boughtWeek!=null));
+  options.sort((a,b)=>(b.boughtWeek??-1)-(a.boughtWeek??-1)||(b.boughtSummer??0)-(a.boughtSummer??0)||(b.signedWeek??-1)-(a.signedWeek??-1)||(b.signedSummer??0)-(a.signedSummer??0)||a.name.localeCompare(b.name,'ko'));
+  el('option-count').textContent=options.length?`이번 시즌 신규 약정 ${options.filter(r=>r.signedSeason===c.season).length}건 · 완전이적 완료 ${options.filter(r=>r.boughtWeek!=null).length}건`:'이번 시즌에 약정하거나 행사한 완전이적 옵션이 없습니다.';
+  reportTable('option',options,r=>[r.name,r.club,r.price.toLocaleString('ko-KR')+'억',reportDate(r.signedSeason,r.signedWeek,r.signedSummer),
+    r.boughtWeek==null?'—':reportDate(c.season,r.boughtWeek,r.boughtSummer),r.boughtWeek==null?'옵션 약정':'완전이적 완료']);
+}
+for(const id of ['loan','option']){
+  el(id+'-prev').onclick=()=>{reportPages[id]--;renderLoanReports(current,true);};
+  el(id+'-next').onclick=()=>{reportPages[id]++;renderLoanReports(current,true);};
+}
 function render() {
-  const c=current,ready=c&&!busy&&!unsaved,macroReady=ready&&c.hasAcademy&&!c.pending;
+  const c=current,ready=c&&connected&&!gameActivity&&!busy&&!unsaved,macroReady=ready&&c.hasAcademy&&!c.pending;
   el('source-field').hidden=!externalOffice;
   el('source').disabled=busy||unsaved;
   el('link-state').textContent=remote?(connected?'Windows 게임과 연동 중':'Windows 게임 연결 대기 중'):linked?'열린 게임과 연동 중':externalOffice?'웹에 저장된 커리어 사용 중':'운영실에서 커리어 사용 중';
+  if(gameActivity)el('link-state').textContent+=' · '+gameActivity;
   el('club').textContent=c?c.name:'커리어를 열어 주세요';
   el('calendar').textContent=c?`${c.season}시즌 · ${c.week}/${c.total}R${c.summer?' · 여름 '+c.summer+'/4주':''} · 가용 자금 ${c.budget.toLocaleString('ko-KR')}억`:'이 주소에 저장된 커리어를 이어갑니다. 다른 앱이나 브라우저에서는 JSON으로 옮기세요.';
   for(const id of ['free','academy','eligible','away'])el(id).textContent=c?c[id]+'명':'—';
+  renderLoanReports(c);
   if(!busy||queuedAction!=='auto')el('auto').checked=!!c?.enabled;
   renderRules(c,macroReady);
   el('auto').disabled=!macroReady;el('run').disabled=!macroReady||draftBase!==null;
   el('advance').disabled=!ready||c.pending;el('count').disabled=!ready||c.pending;
   el('stop').hidden=remaining<=1;
-  el('reload').disabled=busy;el('import').disabled=busy||unsaved;el('export').disabled=!c||busy;
+  el('reload').disabled=busy;el('import').disabled=busy||unsaved||!!gameActivity;el('export').disabled=!c||busy||!!gameActivity;
   el('import').hidden=remote;el('export').hidden=remote;
   const summer=c&&c.week===c.total;
   el('advance').textContent=summer?(c.summer<4?'여름 시장 진행':'새 시즌 개막'):'다음 주 진행';
@@ -94,12 +137,16 @@ function send(action,value) {
 async function dispatch(action,value) {
   const request={action,value,revision},session=generation,started=operation;
   if(!remote){worker.postMessage(request);return;}
+  const reading=action==='sync'||action==='load';
+  const slow=reading?setTimeout(()=>{
+    if(session===generation&&started===operation){gameActivity='게임 응답 대기 중';render();}
+  },4000):null;
   try {
     const route=action==='auto'?'auto/'+(value?'on':'off'):action;
     const headers={'X-Touchline-Office':'1'};
     if(revision)headers['X-Career-Revision']=revision;
     if(action==='rules')headers['X-Youth-Rules']=JSON.stringify(value);
-    const response=await fetch('/game/'+route,{method:'POST',headers,cache:'no-store'});
+    const response=await fetch('/game/'+route,{method:'POST',headers,cache:'no-store',signal:reading?AbortSignal.timeout(30000):undefined});
     const result=await response.json();
     if(session!==generation)return;
     if(action==='sync'&&started!==operation){checking=false;return;}
@@ -108,19 +155,23 @@ async function dispatch(action,value) {
   } catch(error) {
     if(session!==generation)return;
     if(action==='sync'&&started!==operation){checking=false;return;}
-    receive({ok:false,offline:true,action,message:'설치된 TOUCHLINE 게임을 열면 자동으로 연결됩니다. '+(action==='sync'||action==='load'?'':'게임에서 처리 결과를 확인해 주세요.')});
-  }
+    if(error.name==='TimeoutError')receive({ok:false,waiting:true,linked:true,action,message:'게임 응답을 기다리고 있습니다.'});
+    else receive({ok:false,offline:true,action,message:'설치된 TOUCHLINE 게임을 열면 자동으로 연결됩니다. '+(reading?'':'게임에서 처리 결과를 확인해 주세요.')});
+  } finally {clearTimeout(slow);}
 }
 function receive(data) {
     const silent=data.action==='sync';
     if(silent){checking=false;if(busy)return;}
     else busy=false;
+    const wasWaiting=!!gameActivity||!connected;
     if(data.offline) {
-      connected=false;current=null;revision=null;remaining=0;render();status(data.message,true);return;
+      connected=false;gameActivity='';remaining=0;render();status(data.message,true);return;
     }
     const first=!connected;
     connected=true;linked=!!data.linked;
-    if(data.unchanged){render();return;}
+    gameActivity=data.activity||(data.waiting?'게임 응답 대기 중':'');
+    if(data.waiting){remaining=0;render();status(data.message);return;}
+    if(data.unchanged){render();if(wasWaiting&&!gameActivity)status('최신 커리어와 연결되었습니다.');return;}
     if(data.revision!==undefined)revision=data.revision;
     unsaved=!!data.unsaved;current=data.career;
     if(data.ok&&(data.action==='rules'||data.action==='import')){draftBase=null;displayedRules=null;}
@@ -130,7 +181,7 @@ function receive(data) {
     }
     if(!silent&&queuedAction==='advance'&&data.ok&&--remaining>0){send('advance');return;}
     remaining=0;render();
-    if(!silent||first||!data.ok)status(data.message,!data.ok);
+    if(!silent||first||wasWaiting||!data.ok)status(data.message,!data.ok);
 }
 function sync() {
   if(!busy&&!checking&&!unsaved&&(remote||worker)){checking=true;dispatch('sync');}
@@ -147,7 +198,7 @@ function start(){
 el('source').value=remote?'game':'local';
 el('source').onchange=()=>{
   remote=el('source').value==='game';localStorage.setItem('touchline-office-source',el('source').value);
-  draftBase=null;displayedRules=null;
+  draftBase=null;displayedRules=null;gameActivity='';
   generation++;worker?.terminate();worker=null;checking=false;linked=false;connected=false;current=null;revision=null;busy=true;queuedAction='load';
   render();start();
 };

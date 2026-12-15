@@ -2664,6 +2664,8 @@
     spendTransferBudget(s,offer.club,offer.fee);
     discardAuction(s,p.id,'cancelled');
     p.loan={owner:0,until:loanEnd(s),academy,purchasePrice:optionPrice,wageShare,minutes,fee:offer.fee,penaltyPercent:minutes?penaltyPercent:0,startMinutes:s.week===s.totalWeeks?0:p.leagueStats?.minutes||0,startMatches:s.week===s.totalWeeks?0:p.leagueStats?.matches||0,startStarts:s.week===s.totalWeeks?0:p.leagueStats?.starts||0,startGoals:s.week===s.totalWeeks?0:p.leagueStats?.goals||0,startAssists:s.week===s.totalWeeks?0:p.leagueStats?.assists||0,startCleanSheets:s.week===s.totalWeeks?0:p.leagueStats?.cleanSheets||0,startOvr:ovr(p),startPotential:p.potential,contractSeason:s.season,startSeason:s.week===s.totalWeeks?s.season+1:s.season,startClubPlayed:s.week===s.totalWeeks?0:s.clubs[offer.club].played}; p.club=offer.club; p.transferListed=false; delete p.contractOffer; delete p.retirementRequestSeason;
+    p.loan.contractWeek=s.week;
+    p.loan.contractSummer=s.summerWeek||0;
     if(academy){p.contract=Math.max(p.contract,loanEnd(s)+1);s.academy=s.academy.filter(q=>q.id!==p.id);s.players.push(p);indexes.get(s)?.set(p.id,p);}
     s.incoming=s.incoming.filter(o=>o.player!==p.id&&transferTerms(s,player(s,o.player),s.clubs[o.club],o.cash).ok);s.transferList=s.transferList.filter(id=>id!==p.id);
     transact(s,offer.fee,'선수 임대 수입');
@@ -2774,7 +2776,15 @@
   function recordLoanDecision(s,p,decision,reason) {
     const loan=p.loan;
     s.loanDecisions ||= [];
-    s.loanDecisions.push({player:p.id,from:loan.owner,to:p.club,loanSeason:loan.contractSeason??loan.startSeason??null,season:s.season,week:s.week,startOvr:loan.startOvr??null,endOvr:ovr(p),ovrGrowth:loan.startOvr==null?null:ovr(p)-loan.startOvr,startPotential:loan.startPotential??null,loanMinutes:loanStat(s,p,'minutes'),option:loan.purchasePrice,marketValue:value(p),decision,reason,checks:loan.buyoutChecks||{}});
+    const entry={player:p.id,from:loan.owner,to:p.club,loanSeason:loan.contractSeason??loan.startSeason??null,season:s.season,week:s.week,startOvr:loan.startOvr??null,endOvr:ovr(p),ovrGrowth:loan.startOvr==null?null:ovr(p)-loan.startOvr,startPotential:loan.startPotential??null,loanMinutes:loanStat(s,p,'minutes'),option:loan.purchasePrice,marketValue:value(p),decision,reason,checks:loan.buyoutChecks||{}};
+    if(loan.owner===0&&decision==='accepted'){
+      entry.summerWeek=s.summerWeek||0;
+      entry.loanRecord={name:p.name,pos:p.pos,promised:loan.minutes??null,contractWeek:loan.contractWeek??null,contractSummer:loan.contractSummer??null,stats:loanLeagueRecord(s,p)};
+    }
+    s.loanDecisions.push(entry);
+  }
+  function loanLeagueRecord(s,p) {
+    return Object.fromEntries(['matches','starts','minutes','goals','assists','cleanSheets'].map(key=>[key,loanStat(s,p,key)]));
   }
   function buyLoanPlayer(s, id, expiry = false) {
     const p=player(s,id), loan=p?.loan;
@@ -4379,6 +4389,12 @@
       if(s.loanDecisions!==undefined){
         if(!Array.isArray(s.loanDecisions))return false;
         for(const x of s.loanDecisions){
+          if(x?.loanRecord!==undefined) {
+            const r=x.loanRecord,whole=v=>Number.isInteger(v)&&v>=0;
+            if(!r||typeof r.name!=='string'||!['GK','DF','MF','FW'].includes(r.pos)||
+              ![r.contractWeek,r.contractSummer,r.promised].every(v=>v===null||whole(v))||
+              !['matches','starts','minutes','goals','assists','cleanSheets'].every(k=>whole(r.stats?.[k])))return false;
+          }
           if(x?.ovrGrowth!==null&&x?.ovrGrowth!==x?.endOvr-x?.startOvr||x?.startOvr===null&&x?.ovrGrowth!==null)return false;
           if(!x||!Number.isInteger(x.player)||!Number.isInteger(x.from)||x.from<0||x.from>=s.clubs.length||!Number.isInteger(x.to)||x.to<0||x.to>=s.clubs.length||x.loanSeason!==null&&(!Number.isInteger(x.loanSeason)||x.loanSeason<0)||!Number.isInteger(x.season)||x.season<0||!Number.isInteger(x.week)||x.week<0||x.startOvr!==null&&(!Number.isInteger(x.startOvr)||x.startOvr<0||x.startOvr>MAX_OVR)||!Number.isInteger(x.endOvr)||x.endOvr<0||x.endOvr>MAX_OVR||x.startPotential!==null&&(!Number.isInteger(x.startPotential)||x.startPotential<0||x.startPotential>MAX_OVR)||!Number.isInteger(x.loanMinutes)||x.loanMinutes<0||!Number.isFinite(x.option)||x.option<=0||!Number.isFinite(x.marketValue)||x.marketValue<=0||!['accepted','rejected'].includes(x.decision)||!['player_choice','player_declined','conditions_met','insufficient_minutes','overpriced','no_squad_need','insufficient_budget','wage_too_high','random_rejection','not_evaluated'].includes(x.reason)||!x.checks||Object.entries(x.checks).some(([k,v])=>!['accepted','insufficient_minutes','overpriced','no_squad_need','insufficient_budget','wage_too_high','random_rejection'].includes(k)||!Number.isInteger(v)||v<0))return false;
         }
@@ -4508,6 +4524,7 @@
   api.CLUB_LEGEND_RULE = CLUB_LEGEND_RULE;
   api.rawOvr = rawOvr;
   api.runYouthMacro = runYouthMacro;
+  api.loanLeagueRecord = loanLeagueRecord;
   api.youthMacroFreeAgent = p=>matchesYouthFA(p,defaultYouthRules);
   api.youthMacroTargets = youthMacroTargets;
   api.defaultYouthRules = defaultYouthRules;

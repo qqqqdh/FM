@@ -2,6 +2,34 @@
 const officeGameLock='touchline-career-game';
 const officeChannelName='touchline-youth-office-v1';
 
+function officeSeasonLoans(s) {
+  const rows=[];
+  for(const p of s.players){
+    const loan=p.loan;
+    if(loan?.owner!==0)continue;
+    rows.push({id:p.id,name:p.name,pos:p.pos,to:p.club,club:s.clubs[p.club].name,
+      signedSeason:loan.contractSeason??null,signedWeek:loan.contractWeek??null,signedSummer:loan.contractSummer??null,
+      price:loan.purchasePrice??null,promised:loan.minutes??null,stats:FM.loanLeagueRecord(s,p),boughtWeek:null});
+  }
+  for(const d of s.loanDecisions||[]){
+    if(d.from!==0||d.season!==s.season||d.decision!=='accepted')continue;
+    const rec=d.loanRecord,p=rec?null:FM.player(s,d.player)||s.retiredPlayers?.find(p=>p.id===d.player);
+    rows.push({id:d.player,name:rec?.name??p?.name??('선수 #'+d.player),pos:rec?.pos??p?.pos,to:d.to,club:s.clubs[d.to].name,
+      signedSeason:d.loanSeason,signedWeek:rec?.contractWeek??null,signedSummer:rec?.contractSummer??null,
+      price:d.option,promised:rec?.promised??null,stats:rec?.stats??{minutes:d.loanMinutes},boughtWeek:d.week,boughtSummer:d.summerWeek??null});
+  }
+  // Older contracts have no signing round. Match this season's outgoing loan transactions by player and club.
+  const missing=new Map();
+  for(const r of rows)if(r.signedWeek==null&&(r.signedSeason==null||r.signedSeason===s.season))missing.set(r.id+'/'+r.to,r);
+  if(missing.size)for(const t of s.transfers){
+    if(t.season<s.season)break;
+    if(t.season!==s.season||t.from!==0||t.kind!=='loan')continue;
+    const key=t.player+'/'+t.to,row=missing.get(key);
+    if(row){row.signedWeek=t.week;row.signedSeason=t.season;missing.delete(key);}
+    if(!missing.size)break;
+  }
+  return rows.sort((a,b)=>b.stats.minutes-a.stats.minutes||a.name.localeCompare(b.name,'ko')||a.id-b.id);
+}
 function officeOverview(s,revision) {
   if(!s?.careerSelected)return null;
   const result=s.youthMacroLast;
@@ -11,7 +39,7 @@ function officeOverview(s,revision) {
     budget:s.budget,open:FM.windowOpen(s),free:free.length,academy:s.academy.length,eligible:eligible.length,
     rules:s.youthMacroRules||FM.defaultYouthRules,defaultRules:FM.defaultYouthRules,
     away:s.players.filter(p=>p.loan?.academy&&p.loan.owner===0&&p.loan.purchasePrice>0).length,
-    result,moves:result?.recent||[]};
+    seasonLoans:officeSeasonLoans(s),result,moves:result?.recent||[]};
 }
 function officeMutation(s,action,value) {
   if(!s?.careerSelected)throw new Error('먼저 커리어를 열어 주세요.');
