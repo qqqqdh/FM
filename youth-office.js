@@ -57,16 +57,39 @@ function status(text,error=false) {
   el('status').textContent=text;
   el('status').classList.toggle('problem',error);
 }
-const reportPages={loan:0,option:0},rowsPerPage=25;
+const reportPages={loan:0,option:0,youth:0},rowsPerPage=25;
 let renderedCareer,reportSeason='';
+let selectedPlayer=null;
+const fmt=n=>n==null?'—':n.toLocaleString('ko-KR');
+const signed=n=>n==null?'—':n>0?'+'+n:String(n);
+function tableRow(values) {
+  const tr=document.createElement('tr');
+  for(const value of values){
+    const td=document.createElement('td');
+    if(value instanceof Node)td.append(value);else td.textContent=value??'—';
+    tr.append(td);
+  }
+  return tr;
+}
+function playerLink(r,contract=false){
+  const button=document.createElement('button');
+  button.type='button';button.className='player-link';button.textContent=r.name;
+  button.onclick=()=>{
+    selectedPlayer={id:r.id,to:contract?r.to:null,boughtWeek:contract?r.boughtWeek:null};
+    renderPlayer(current);
+    if(selectedPlayer)el('youth-profile').showModal();
+  };
+  return button;
+}
+function closePlayer(){
+  if(el('youth-profile').open)el('youth-profile').close();
+  selectedPlayer=null;
+}
+el('youth-profile').addEventListener('close',()=>{selectedPlayer=null;});
 function reportTable(id,rows,columns) {
   const pages=Math.max(1,Math.ceil(rows.length/rowsPerPage)),page=reportPages[id]=Math.min(reportPages[id],pages-1);
   const body=el(id+'-rows');
-  body.replaceChildren(...rows.slice(page*rowsPerPage,(page+1)*rowsPerPage).map(row=>{
-    const tr=document.createElement('tr');
-    for(const value of columns(row)){const td=document.createElement('td');td.textContent=value??'—';tr.append(td);}
-    return tr;
-  }));
+  body.replaceChildren(...rows.slice(page*rowsPerPage,(page+1)*rowsPerPage).map(row=>tableRow(columns(row))));
   body.closest('.loan-scroll').hidden=!rows.length;
   el(id+'-pages').hidden=pages<=1;el(id+'-page').textContent=(page+1)+' / '+pages;
   el(id+'-prev').disabled=page===0;el(id+'-next').disabled=page+1>=pages;
@@ -75,28 +98,79 @@ function reportDate(season,week,summer){
   if(season==null)return '기록 없음';
   return season+'시즌'+(week==null?'':summer?' 여름 '+summer+'주':' '+week+'R');
 }
+function renderPlayer(c){
+  if(!selectedPlayer)return;
+  const {id,to,boughtWeek}=selectedPlayer;
+  const loans=c?.seasonLoans||[];
+  const loan=to==null?loans.find(r=>r.id===id&&r.boughtWeek==null):
+    loans.find(r=>r.id===id&&r.to===to&&r.boughtWeek===boughtWeek)||loans.find(r=>r.id===id&&r.to===to);
+  const p=loan?.boughtWeek!=null?null:c?.youth?.players.find(p=>p.id===id);
+  if(!p&&!loan){closePlayer();return;}
+  const complete=loan?.boughtWeek!=null;
+  el('profile-name').textContent=p?.name??loan.name;
+  el('profile-meta').textContent=[p?.pos??loan?.pos,p?p.age+'세':null,loan?loan.club+(complete?' · 완전이적 완료':' · 임대 중'):'아카데미',
+    (complete?'행사 시점 OVR ':'현재 OVR ')+fmt(p?.ovr??loan?.endOvr),'잠재력 '+fmt(p?.potential??loan?.endPotential)].filter(Boolean).join(' · ');
+  const records=[];
+  if(p){
+    for(const h of p.youthStats)records.push({label:'유스리그',season:h.season,stats:h});
+    for(const h of p.history)records.push({label:'리그 · '+(h.club||'소속 미상'),season:h.season,stats:h});
+  }
+  if(loan)records.push({label:'임대 리그 · '+loan.club,season:c.season,stats:loan.stats});
+  records.sort((a,b)=>b.season-a.season);
+  const keeper=(p?.pos??loan?.pos)==='GK';
+  el('profile-stats').replaceChildren(...records.map(({label,season,stats:s})=>tableRow([season,label,s.matches,s.starts,fmt(s.minutes),s.goals,s.assists,keeper?s.cleanSheets:null])));
+  el('profile-experience').textContent=[p?'유스리그 누적 출전 '+fmt(p.youthMinutes)+'분':null,
+    loan?.promised!=null?'임대 출전 약속 '+fmt(loan.promised)+'분':null,!records.length?'시즌별 출전 기록이 아직 없습니다.':null].filter(Boolean).join(' · ');
+  const marks=p?p.marks:[];
+  if(!p){
+    if(loan.startOvr!=null)marks.push([loan.signedSeason,loan.signedWeek,loan.signedSummer,loan.startOvr,loan.startPotential]);
+    if(loan.endOvr!=null)marks.push([c.season,complete?loan.boughtWeek:c.week,complete?loan.boughtSummer:c.summer,loan.endOvr,loan.endPotential]);
+  }
+  const first=marks[0],last=marks.at(-1);
+  el('profile-trend').textContent=marks.length>=2?`첫 관측 대비 OVR ${signed(last[3]-first[3])} · ${first[3]} → ${last[3]}`:'첫 관측 이후부터 OVR 변화를 비교합니다.';
+  el('profile-growth').replaceChildren(...marks.map(([season,week,summer,ovr,pot],i)=>tableRow([
+    reportDate(season,week,summer),ovr,pot,signed(i?ovr-marks[i-1][3]:null)])).reverse());
+}
+function renderYouth(c){
+  const youth=c?.youth,players=youth?.players||[],n=players.length,t=youth?.totals;
+  const season=c?c.season+'시즌 ':'';
+  el('youth-heading').textContent=season+'구단 전체 유스 통계';
+  el('youth-squad').textContent=t?`보유 유스 ${fmt(n)}명 · 아카데미 ${fmt(t.home)}명 · 임대 중 ${fmt(t.away)}명`:'커리어의 유스 통계를 기다리고 있습니다.';
+  el('youth-development').textContent=n?`평균 OVR ${(t.ovr/n).toFixed(1)} · 평균 잠재력 ${(t.potential/n).toFixed(1)} · ${t.measured?'시즌 첫 관측 대비 평균 OVR 변화 '+signed(Number((t.growth/t.measured).toFixed(1)))+' (비교 가능 '+fmt(t.measured)+'명 중 '+fmt(t.improved)+'명 상승)':'이번 시즌 성장 비교 대기 중'}`:'';
+  const league=youth?.league;
+  el('youth-league').textContent=league?`유스리그 팀 성적 · ${league.played}경기 ${league.wins}승 ${league.draws}무 ${league.losses}패 · 승점 ${league.pts} · ${league.gf}득점 ${league.ga}실점`:youth?'이번 시즌 유스리그 미참가':'';
+  el('youth-totals').replaceChildren(...(youth?['youth','loan']:[]).map(k=>{const v=youth.competitions[k];
+    return tableRow([k==='youth'?'유스리그':'임대 리그',fmt(v.matches),fmt(v.starts),fmt(v.minutes)+'분',fmt(v.goals),fmt(v.assists)]);}));
+  const filter=el('youth-filter').value,query=el('youth-search').value.trim().toLocaleLowerCase();
+  const shown=players.filter(p=>(filter==='all'||p.away===(filter==='away'))&&p.name.toLocaleLowerCase().includes(query));
+  const loanClubs=new Map((c?.seasonLoans||[]).filter(r=>r.academy&&r.boughtWeek==null).map(r=>[r.id,r.club]));
+  el('youth-count').textContent=shown.length?`선수 ${fmt(shown.length)}명 · 현재 OVR순`:'표시할 유스 선수가 없습니다.';
+  reportTable('youth',shown,p=>[playerLink(p),p.away?loanClubs.get(p.id):'아카데미',p.pos,p.age,p.ovr,p.potential,signed(p.change)]);
+}
 function renderLoanReports(c,force=false) {
   if(!force&&renderedCareer===c)return;
   renderedCareer=c;
   const key=c?.name+' / '+c?.season;
-  if(key!==reportSeason){reportPages.loan=reportPages.option=0;reportSeason=key;}
+  if(key!==reportSeason){reportPages.loan=reportPages.option=reportPages.youth=0;reportSeason=key;closePlayer();}
+  renderYouth(c);renderPlayer(c);
   const rows=c?.seasonLoans||[],prefix=c?c.season+'시즌 ':'';
   el('loan-heading').textContent=prefix+'임대 선수 리그 성적';
   el('option-heading').textContent=prefix+'완전이적 옵션 기록';
   el('loan-count').textContent=rows.length?`우리 구단에서 보낸 임대 선수 ${rows.length}명 · 출전 시간순`:'이번 시즌에 기록된 임대 선수가 없습니다.';
   const minutes=n=>n==null?'—':n.toLocaleString('ko-KR')+'분';
-  reportTable('loan',rows,r=>[r.name,r.club,r.stats.matches,r.stats.starts,minutes(r.stats.minutes),minutes(r.promised),
+  reportTable('loan',rows,r=>[playerLink(r,true),r.club,r.stats.matches,r.stats.starts,minutes(r.stats.minutes),minutes(r.promised),
     r.stats.goals,r.stats.assists,r.pos==='GK'?r.stats.cleanSheets:null,r.boughtWeek==null?'임대 중':'완전이적 완료']);
   const options=rows.filter(r=>r.price>0&&(r.signedSeason===c.season||r.boughtWeek!=null));
   options.sort((a,b)=>(b.boughtWeek??-1)-(a.boughtWeek??-1)||(b.boughtSummer??0)-(a.boughtSummer??0)||(b.signedWeek??-1)-(a.signedWeek??-1)||(b.signedSummer??0)-(a.signedSummer??0)||a.name.localeCompare(b.name,'ko'));
   el('option-count').textContent=options.length?`이번 시즌 신규 약정 ${options.filter(r=>r.signedSeason===c.season).length}건 · 완전이적 완료 ${options.filter(r=>r.boughtWeek!=null).length}건`:'이번 시즌에 약정하거나 행사한 완전이적 옵션이 없습니다.';
-  reportTable('option',options,r=>[r.name,r.club,r.price.toLocaleString('ko-KR')+'억',reportDate(r.signedSeason,r.signedWeek,r.signedSummer),
+  reportTable('option',options,r=>[playerLink(r,true),r.club,r.price.toLocaleString('ko-KR')+'억',reportDate(r.signedSeason,r.signedWeek,r.signedSummer),
     r.boughtWeek==null?'—':reportDate(c.season,r.boughtWeek,r.boughtSummer),r.boughtWeek==null?'옵션 약정':'완전이적 완료']);
 }
-for(const id of ['loan','option']){
+for(const id of ['loan','option','youth']){
   el(id+'-prev').onclick=()=>{reportPages[id]--;renderLoanReports(current,true);};
   el(id+'-next').onclick=()=>{reportPages[id]++;renderLoanReports(current,true);};
 }
+for(const id of ['youth-search','youth-filter'])el(id).addEventListener('input',()=>{reportPages.youth=0;renderYouth(current);});
 function render() {
   const c=current,ready=c&&connected&&!gameActivity&&!busy&&!unsaved,macroReady=ready&&c.hasAcademy&&!c.pending;
   el('source-field').hidden=!externalOffice;
