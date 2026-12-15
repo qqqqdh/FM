@@ -2,9 +2,67 @@
 const G = FM, SAVE_KEY = 'touchline-save-v3';
 let state, storageWarning = '', page = 'overview', marketPos = 'ALL', marketQuery = '', watchOnly = false, selectedSlot = null, viewedLeague = 0, marketLeague = 'ALL', chosenLeague = 0, chosenNation = 'ENGLAND', marketLimit = 40, viewedCup = 'champions', returnClubRoster = null, returnClubRosterScroll = 0;
 let saveDatabase, saveToken, saveQueue = Promise.resolve(), saveRevision = 0, saveStatus = '저장 불러오는 중…';
+const archiveKey = SAVE_KEY + '-archive';
+const playerPools = ['players','academy','aiAcademy','retiredPlayers'];
+// The engine appends settled records, except transfers which are newest first. Player histories
+// are finalized at season rollover. Imports, upgrades on load and new seasons start a fresh archive.
+const historyTables = ['transfers','auctionHistory','directorSeasons','coachSeasons','reserveSeasons','economyLog','promotionPlayoffs','promotionHistory'];
+let committedArchive = null, pendingSaveWrites = 0;
+function splitCareer(raw, previous, token) {
+  const career = {...raw}, tables = [];
+  const fresh = !previous || previous.owner !== raw || previous.season !== raw.season;
+  const base = fresh ? {id:token, owner:raw, season:raw.season, tables:new Map(), players:new Map()} : previous;
+  const archive = fresh ? {id:token,tables:{},histories:new Map()} : null;
+  for (const key of historyTables) {
+    const rows = raw[key];
+    if (!Array.isArray(rows) || !rows.length) continue;
+    const newestFirst = key === 'transfers';
+    if (fresh) {
+      base.tables.set(key,{rows,length:rows.length,edge:newestFirst ? rows[0] : rows.at(-1)});
+      archive.tables[key] = rows;
+    }
+    const saved = base.tables.get(key);
+    if (!saved || rows !== saved.rows || rows.length < saved.length) continue;
+    const added = rows.length - saved.length;
+    if (rows[newestFirst ? added : saved.length-1] !== saved.edge) continue;
+    career[key] = newestFirst ? rows.slice(0,added) : rows.slice(saved.length);
+    tables.push(key);
+  }
+  for (const key of playerPools) {
+    if (!Array.isArray(raw[key])) continue;
+    career[key] = raw[key].map(p => {
+      if (!Array.isArray(p.history) || !p.history.length) return p;
+      if (fresh) {
+        base.players.set(p.id,{rows:p.history,length:p.history.length});
+        archive.histories.set(p.id,p.history);
+      }
+      const saved = base.players.get(p.id);
+      if (p.history !== saved?.rows || p.history.length !== saved.length) return p;
+      return {...p,history:p.id};
+    });
+  }
+  return {base,archive,record:{autosaveFormat:1,archiveId:base.id,career,tables}};
+}
+function joinCareer(record, archive) {
+  if (!archive || archive.id !== record.archiveId || !(archive.histories instanceof Map)) throw new Error('시즌 기록을 불러올 수 없습니다.');
+  const career = record.career;
+  for (const key of record.tables) {
+    const past = archive.tables[key], recent = career[key];
+    if (!historyTables.includes(key) || !Array.isArray(past) || !Array.isArray(recent)) throw new Error('구단 기록을 불러올 수 없습니다.');
+    career[key] = key === 'transfers' ? recent.concat(past) : past.concat(recent);
+  }
+  for (const key of playerPools) {
+    for (const p of career[key] || []) {
+      if (typeof p.history !== 'number') continue;
+      if (p.history !== p.id || !archive.histories.has(p.id)) throw new Error('선수 기록을 불러올 수 없습니다.');
+      p.history = archive.histories.get(p.id);
+    }
+  }
+  return career;
+}
 function openSaveDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('touchline', 2);
+    const request = indexedDB.open('touchline', 3);
     request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('saves')) request.result.createObjectStore('saves'); };
     request.onerror = () => reject(request.error);
     let blocked = false;
@@ -20,25 +78,47 @@ function saveRecord(mode, raw) {
   return new Promise((resolve, reject) => {
     const transaction = saveDatabase.transaction('saves', mode), store = transaction.objectStore('saves');
     const version = store.get(SAVE_KEY + '-revision'), token = mode === 'readwrite' ? crypto.getRandomValues(new Uint32Array(4)).join('-') : null;
-    let conflict;
+    let failure, archiveRead, nextArchive = null;
     // Queue put() immediately to snapshot this call's state; abort the whole transaction on a stale revision.
-    const request = mode === 'readonly' ? store.get(SAVE_KEY) : store.put(raw, SAVE_KEY);
+    let request;
     if (mode === 'readwrite') {
-      store.put(token, SAVE_KEY + '-revision');
+      // Until all earlier writes commit, another queued write may still replace the archive or abort.
+      try {
+        if (Array.isArray(raw?.players)) {
+          const split = splitCareer(raw,pendingSaveWrites ? null : committedArchive,token);
+          nextArchive = split.base;
+          if (split.archive) store.put(split.archive,archiveKey);
+          request = store.put(split.record,SAVE_KEY);
+        } else {
+          store.delete(archiveKey);
+          request = store.put(raw,SAVE_KEY);
+        }
+        store.put(token, SAVE_KEY + '-revision');
+      } catch (error) { transaction.abort(); reject(error); return; }
+      pendingSaveWrites++;
       version.onsuccess = () => {
         if ((version.result ?? null) !== saveToken) {
-          conflict = new Error('다른 탭에서 커리어를 저장했습니다.');
-          conflict.name = 'SaveConflictError';
+          failure = new Error('다른 탭에서 커리어를 저장했습니다.');
+          failure.name = 'SaveConflictError';
           transaction.abort();
         }
       };
+    } else {
+      request = store.get(SAVE_KEY);
+      request.onsuccess = () => {
+        if (request.result?.autosaveFormat === 1) archiveRead = store.get(archiveKey);
+      };
     }
     transaction.oncomplete = () => {
-      if (mode === 'readwrite') saveToken = token;
+      if (mode === 'readwrite') { pendingSaveWrites--; saveToken = token; committedArchive = nextArchive; }
       else if (saveToken === undefined) saveToken = version.result ?? null;
-      resolve(request.result);
+      try { resolve(archiveRead ? joinCareer(request.result,archiveRead.result) : request.result); }
+      catch (error) { reject(error); }
     };
-    transaction.onabort = transaction.onerror = () => reject(conflict || transaction.error || request.error || new Error('저장 실패'));
+    transaction.onabort = () => {
+      if (mode === 'readwrite') pendingSaveWrites--;
+      reject(failure || transaction.error || new Error('저장 실패'));
+    };
   });
 }
 const $ = q => document.querySelector(q);
@@ -174,8 +254,9 @@ function overview(rank) {
   ${cupStrip()}<section class="panel inbox"><div class="panel-head"><h2>감독의 인박스 <span class="count">${retirements.length + state.incoming.length + Math.min(state.news.length, 2)}</span></h2><span class="muted">구단의 최신 소식</span></div>${retirements.map(p => `<div class="news-row"><span class="news-icon">${icon('squad')}</span><div><strong>${esc(p.name)} · 은퇴 승인 요청</strong><p>${p.age}세 · 구단 승인 전까지 현역 유지</p><button class="secondary small" data-retirement="${p.id}">은퇴 요청 검토</button></div></div>`).join('')}${state.incoming.map(offerRow).join('')}${state.news.slice(0, 2).map(n => `<div class="news-row"><span class="news-icon">${icon(n.type === 'transfer' ? 'market' : n.type === 'match' ? 'tactics' : 'squad')}</span><div><strong>${esc(n.title)}</strong><p>${esc(n.text)}</p></div><span class="news-time">${n.week}R</span></div>`).join('')}</section>`;
 }
 function recommendations() {
+  const cores = new Map();
   return state.players.filter(p => p.club !== 0)
-    .map(p => ({ p, score: G.ovr(p) - G.askingPrice(state, p.id) * .17 }))
+    .map(p => ({ p, score: G.ovr(p) - G.askingPrice(state, p.id, cores) * .17 }))
     .sort((a, b) => b.score - a.score).slice(0, 30)
     .map(({ p }) => p).filter(p => G.canRelease(state, p.id)).slice(0, 3);
 }

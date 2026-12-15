@@ -1273,11 +1273,11 @@
     else ids[slot] = id;
     return true;
   }
-  function askingPrice(s, id) {
+  function askingPrice(s, id, cores = null) {
     const p = player(s, id);
     if (p.club === -1) return 0;
     if (p.age <= 20 && reserveParent(s,s.clubs[0])?.id === p.club) return Math.max(1,Math.ceil(value(p)*.6));
-    return Math.ceil(value(p) * (1.1 + (p.id % 5) * .045) * retentionMultiplier(s,p));
+    return Math.ceil(value(p) * (1.1 + (p.id % 5) * .045) * retentionMultiplier(s,p,cores));
   }
   function wageDemand(s, p, buyer = 0) {
     const level=leagueMarketLevel(s,s.clubs[buyer].league);
@@ -2470,7 +2470,15 @@
     for (const pos of new Set(slots)) needs[pos]=roleNeed(squad.filter(q=>detail(q).position===pos),slots.filter(slot=>slot===pos).length);
     return needs;
   }
-  function recruitmentScore(s, p, club, squad, salary, loan = false, capacity=clubMarketCapacity(s,club)) {
+  function recruitmentPosition(club, squad, position, floor) {
+    const fit = q => clubFit(club,q);
+    const peers = squad.filter(q => detail(q).position === position).sort((a,b) => fit(b)-fit(a));
+    const slots = SLOTS[club.tactics.formation].filter(slot => slot === position).length;
+    const starters = slots || 1, ready = peers.filter(available);
+    return { peers, slots, starters, need:roleNeed(peers,slots),
+      target:ready.length >= starters ? fit(ready[starters-1]) : Math.max(45,floor) };
+  }
+  function recruitmentScore(s, p, club, squad, salary, loan = false, capacity=clubMarketCapacity(s,club), team=null) {
     const maxWage=capacity.wage;
     const investmentScore=directorRecruitment(s,p,club);
     if(investmentScore===null)return null;
@@ -2478,19 +2486,20 @@
     const reserve=!!reserveName(club.name);
     if(reserve&&p.age>23&&(squad.filter(q=>q.age>23&&!q.loan).length>=4||squad.length>=20))return null;
     if(reserve&&p.age<=21&&squad.filter(q=>q.age<=21&&!q.loan).length>=12)return null;
-    if (squad.length >= (loan && s.leagues[club.league].tier >= 3 && squad.filter(q=>q.loan).length < 2 ? 27 : 25) || salary > maxWage || squad.reduce((n,q)=>n+wage(q),0)+salary>capacity.squadWage) return null;
-    const tier = s.leagues[club.league].tier, rating = ovr(p),floor=Math.max(40,Math.round(capacity.level-18));
+    if (squad.length >= (loan && s.leagues[club.league].tier >= 3 && squad.filter(q=>q.loan).length < 2 ? 27 : 25) || salary > maxWage || (team?.payroll ?? squad.reduce((n,q)=>n+wage(q),0))+salary>capacity.squadWage) return null;
+    const rating = ovr(p), floor=Math.max(40,Math.round(capacity.level-18));
     if (rating < floor || rating > capacity.rating || p.injury > 8) return null;
     const position=detail(p).position;
     // p and every peer share `position`, so their own-position fit is the fit at `position`.
     const fit = q => clubFit(club,q);
-    const peers = squad.filter(q => detail(q).position === position).sort((a,b) => fit(b)-fit(a));
-    const currentSlots = SLOTS[club.tactics.formation].filter(pos => pos === position).length;
+    let group = team?.positions.get(position);
+    if (!group) {
+      group = recruitmentPosition(club,squad,position,floor);
+      team?.positions.set(position,group);
+    }
+    const { peers, slots, starters, need, target } = group;
     // AM/DM signings may justify a formation change; reject weak speculative purchases.
-    if (!currentSlots && (!['AM','DM'].includes(position) || rating < Math.max(floor, ...squad.filter(q => q.pos === 'MF').map(ovr)))) return null;
-    const starters = currentSlots || 1;
-    const need=roleNeed(peers,currentSlots), ready=peers.filter(available);
-    const target = ready.length>=starters ? fit(ready[starters-1]) : Math.max(45,floor);
+    if (!slots && (!['AM','DM'].includes(position) || rating < Math.max(floor, ...squad.filter(q => q.pos === 'MF').map(ovr)))) return null;
     const candidate = fit(p);
     const potential = knownPotential(p, club);
     const projected = reserve&&p.age<=21 ? candidate+Math.max(0,potential-rating)/2 : candidate;
@@ -2655,7 +2664,24 @@
       if(reason==='accepted')buyLoanPlayer(s,p.id);
     }
     const squads = clubRosters(s);
-    const suitors = (p, salary) => s.clubs.slice(1).map(c => ({ club:c.id, score:recruitmentScore(s,p,c,squads[c.id],salary) })).filter(c => c.score !== null).sort((a,b) => b.score-a.score || a.club-b.club);
+    const assessments = new Map();
+    function suitors(p, salary) {
+      const found = [];
+      for (const club of s.clubs.slice(1)) {
+        const squad = squads[club.id];
+        if (squad.length >= 25) continue;
+        let team = assessments.get(club.id);
+        // A signing changes the squad. Training compensation also replaces the payee's spending account.
+        if (!team || team.count !== squad.length || team.account !== club.marketSpending) {
+          team = { count:squad.length, account:club.marketSpending, capacity:clubMarketCapacity(s,club),
+            payroll:squad.reduce((sum,q)=>sum+wage(q),0), positions:new Map() };
+          assessments.set(club.id,team);
+        }
+        const score = recruitmentScore(s,p,club,squad,salary,false,team.capacity,team);
+        if (score !== null) found.push({club:club.id,score});
+      }
+      return found.sort((a,b)=>b.score-a.score || a.club-b.club);
+    }
     const signedClubs = new Set();
     for (const p of shuffle(s, s.players.filter(p => p.club === -1&&!transferLocked(s,p.id))).sort((a,b) => Number(!!b.contractOffer)-Number(!!a.contractOffer))) {
       if (rng(s) >= .035) continue;
@@ -2672,6 +2698,7 @@
       signedClubs.add(choice.club);
     }
     coverVacancies(s,squads,signedClubs);
+    assessments.clear(); // A vacancy signing can swap two players without changing the squad size.
     let offers = 0;
     for (const p of squads[0]) {
       if (p.contractOffer && (!outsideOffer(s,p))) delete p.contractOffer;
