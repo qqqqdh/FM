@@ -1,11 +1,11 @@
 'use strict';
 const G = FM, SAVE_KEY = 'touchline-save-v3';
 let state, storageWarning = '', page = 'overview', marketPos = 'ALL', marketQuery = '', watchOnly = false, selectedSlot = null, viewedLeague = 0, marketLeague = 'ALL', chosenLeague = 0, chosenNation = 'ENGLAND', marketLimit = 40, viewedCup = 'champions', returnClubRoster = null, returnClubRosterScroll = 0;
-let saveDatabase, saveQueue = Promise.resolve(), saveRevision = 0, saveStatus = '저장 불러오는 중…';
+let saveDatabase, saveToken, saveQueue = Promise.resolve(), saveRevision = 0, saveStatus = '저장 불러오는 중…';
 function openSaveDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('touchline', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('saves');
+    const request = indexedDB.open('touchline', 2);
+    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('saves')) request.result.createObjectStore('saves'); };
     request.onerror = () => reject(request.error);
     let blocked = false;
     request.onblocked = () => { blocked = true; reject(new Error('다른 게임 탭을 닫고 다시 시도하세요.')); };
@@ -19,9 +19,26 @@ function openSaveDatabase() {
 function saveRecord(mode, raw) {
   return new Promise((resolve, reject) => {
     const transaction = saveDatabase.transaction('saves', mode), store = transaction.objectStore('saves');
+    const version = store.get(SAVE_KEY + '-revision'), token = mode === 'readwrite' ? crypto.getRandomValues(new Uint32Array(4)).join('-') : null;
+    let conflict;
+    // Queue put() immediately to snapshot this call's state; abort the whole transaction on a stale revision.
     const request = mode === 'readonly' ? store.get(SAVE_KEY) : store.put(raw, SAVE_KEY);
-    transaction.oncomplete = () => resolve(request.result);
-    transaction.onabort = transaction.onerror = () => reject(transaction.error || request.error || new Error('저장 실패'));
+    if (mode === 'readwrite') {
+      store.put(token, SAVE_KEY + '-revision');
+      version.onsuccess = () => {
+        if ((version.result ?? null) !== saveToken) {
+          conflict = new Error('다른 탭에서 커리어를 저장했습니다.');
+          conflict.name = 'SaveConflictError';
+          transaction.abort();
+        }
+      };
+    }
+    transaction.oncomplete = () => {
+      if (mode === 'readwrite') saveToken = token;
+      else if (saveToken === undefined) saveToken = version.result ?? null;
+      resolve(request.result);
+    };
+    transaction.onabort = transaction.onerror = () => reject(conflict || transaction.error || request.error || new Error('저장 실패'));
   });
 }
 const $ = q => document.querySelector(q);
@@ -57,11 +74,13 @@ function save() {
   saveStatus = '저장 중…';
   $('#save-state')?.replaceChildren(document.createTextNode(saveStatus));
   // IndexedDB snapshots the state when put() is called and serializes writes to this store.
-  const write = saveRecord('readwrite', state).then(() => true, () => false);
+  let failure;
+  const write = saveRecord('readwrite', state).then(() => true, error => { failure = error; return false; });
   saveQueue = saveQueue.then(() => write).then(ok => {
     if (revision === saveRevision) {
-      saveStatus = ok ? '자동 저장됨' : '저장 실패 · 파일 백업 필요';
-      if (!ok) toast('자동 저장에 실패했습니다. 진행 내용은 화면에 유지됩니다. 커리어 메뉴에서 저장 파일을 내려받아 주세요.');
+      const conflict = failure?.name === 'SaveConflictError';
+      saveStatus = ok ? '자동 저장됨' : conflict ? '저장 충돌 · 파일 백업 필요' : '저장 실패 · 파일 백업 필요';
+      if (!ok) toast(conflict ? '다른 탭에서 커리어를 저장해 덮어쓰기를 중단했습니다. 현재 진행을 파일로 백업한 뒤 새로고침해 주세요.' : '자동 저장에 실패했습니다. 진행 내용은 화면에 유지됩니다. 커리어 메뉴에서 저장 파일을 내려받아 주세요.');
     }
     $('#save-state')?.replaceChildren(document.createTextNode(saveStatus));
     return ok;
@@ -331,14 +350,8 @@ $('#modal').addEventListener('cancel', e => { if(returnClubRoster!==null&&$('#mo
 $('#modal').addEventListener('close', () => { selectedSlot = null; });
 function leagueTabs() {
   const cur = state.leagues[viewedLeague];
-  const isSpain3 = cur.country === 'SPAIN' && cur.tier === 3;
-  const isSpain4 = cur.country === 'SPAIN' && cur.tier === 4;
-  const spainRuleText = isSpain3
-    ? '2개 조 (조당 20팀) · 각 조 하위 5팀 (총 10팀) 4부 강등'
-    : isSpain4
-    ? '5개 조 (조당 18팀) · 각 조 우승 5팀 3부 직행 승격 · 각 조 2~5위 (20팀) 플레이오프로 5팀 승격 (총 10팀 승격)'
-    : null;
-  return `<div class="league-browser"><label for="view-league">리그 탐색</label><select id="view-league">${[...new Set(state.leagues.map(l=>l.country))].map(country=>`<optgroup label="${esc(state.leagues.find(l=>l.country===country).nation)}">${state.leagues.map((l,i)=>({l,i})).filter(x=>x.l.country===country).sort((a,b)=>a.l.tier-b.l.tier).map(({l,i})=>`<option value="${i}" ${viewedLeague===i?'selected':''}>${esc(l.name)} · ${l.tier}부 · ${l.rounds ? `${l.rounds}경기` : `${l.teams.length}팀`}</option>`).join('')}</optgroup>`).join('')}</select><span>${state.leagues.length}개 리그 · ${state.clubs.length}개 구단</span></div><div class="league-rules">${spainRuleText ? `${spainRuleText} · 국내 FA 컵 및 디비전 컵 참가` : cur.rounds === 38 ? '정규 33R + 파이널 5R (팀당 38경기) · ' : ''}${!spainRuleText && cur.pyramid===4 ? `${cur.tier>1?'상위 2팀 자동 승격':cur.asian?'AFC 챔피언스 리그 출전권 경쟁':'유럽대항전 출전권 경쟁'}${cur.tier<4?' · 하위 2팀 자동 강등':''} · 국내 FA 컵 전 구단 참가` : !spainRuleText ? `${cur.asian?'AFC 챔피언스 리그 출전권 경쟁 · ':cur.european?'상위 구단 유럽대항전 진출 · ':''}국내 FA 컵 전 구단 참가` : ''}</div>`;
+  const rule = G.promotionRule(state, viewedLeague);
+  return `<div class="league-browser"><label for="view-league">리그 탐색</label><select id="view-league">${[...new Set(state.leagues.map(l=>l.country))].map(country=>`<optgroup label="${esc(state.leagues.find(l=>l.country===country).nation)}">${state.leagues.map((l,i)=>({l,i})).filter(x=>x.l.country===country).sort((a,b)=>a.l.tier-b.l.tier).map(({l,i})=>`<option value="${i}" ${viewedLeague===i?'selected':''}>${esc(l.name)} · ${l.tier}부 · ${l.rounds ? `${l.rounds}경기` : `${l.teams.length}팀`}</option>`).join('')}</optgroup>`).join('')}</select><span>${state.leagues.length}개 리그 · ${state.clubs.length}개 구단</span></div><div class="league-rules">${rule ? `${esc(rule)} · 국내 FA 컵 및 디비전 컵 참가` : cur.rounds === 38 ? '정규 33R + 파이널 5R (팀당 38경기) · ' : ''}${!rule && cur.pyramid===4 ? `${cur.tier>1?'상위 2팀 자동 승격':cur.asian?'AFC 챔피언스 리그 출전권 경쟁':'유럽대항전 출전권 경쟁'}${cur.tier<4?' · 하위 2팀 자동 강등':''} · 국내 FA 컵 전 구단 참가` : !rule ? `${cur.asian?'AFC 챔피언스 리그 출전권 경쟁 · ':cur.european?'상위 구단 유럽대항전 진출 · ':''}국내 FA 컵 전 구단 참가` : ''}</div>`;
 }
 function cupStrip() {
   const mine = state.competitions.filter(c => c.participants.includes(0));
