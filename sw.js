@@ -1,4 +1,4 @@
-const CACHE = 'touchline-shell-v9';
+const CACHE = 'touchline-shell-v10';
 const FILES = ['./', './index.html', './style.css', './world.js', './engine.js', './season-worker.js', './manager.js', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', event => {

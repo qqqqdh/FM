@@ -117,17 +117,20 @@
   const reserveName = name => name === '빌럼 II' ? null : ({'바르셀로나 아틀레틱':'바르셀로나','레알 마드리드 카스티야':'레알 마드리드','세비야 아틀레티코':'세비야','레알 베티스 Deportivo':'레알 베티스','마리노스 B':'요코하마 F. 마리노스','고베 B':'비셀 고베','안데를레흐트 U23':'안더레흐트'})[name] || (/(?: B\d*| II| U-?23| 리저브(?:팀)?| Reserves?)$/.test(name) ? name.replace(/(?: B\d*| II| U-?23| 리저브(?:팀)?| Reserves?)$/, '') : name.startsWith('용 ') ? name.slice(2) : null);
   const under23Side = club => / U-?23$/.test(club.name) || club.name.startsWith('용 ');
   const RESERVE_PARENT_NAMES = {
-    ES:{'레알 사라고사':'사라고사','레알 마요르카':'마요르카','마드리드 라요':'라요 바예카노'},
+    ES:{'레알 사라고사':'사라고사','레알 마요르카':'마요르카','마드리드 라요':'라요 바예카노','SD 카디스':'카디스','Real 에이바르':'에이바르'},
     DE:{'울름':'SSV 울름','빌레펠트':'아르미니아 빌레펠트'},
-    IT:{'수드티롤':'쥐트티롤','유베스타비아':'유베 스타비아'},
-    NL:{'AZ':'AZ 알크마르','알메러':'알메러 시티'},
+    IT:{'수드티롤':'쥐트티롤','유베스타비아':'유베 스타비아','CS 피사':'피사','AC 엠폴리':'엠폴리','Sporting 페루자':'페루자','SS 테르니':'테르나나'},
+    FR:{'CS 갱강':'갱강','RC 브레스트':'브레스트','Entente 콩카르노':'콩카르노','CS 로리앙':'로리앙'},
+    PT:{'UD 톤델라':'톤델라','AD 코비야':'스포르팅 코빌량'},
+    BR:{'Esporte 산투스':'산투스'},
+    NL:{'AZ':'AZ 알크마르','알메러':'알메러 시티','SV 알메르':'알메러 시티'},
     BE:{'RAAL 라 루비에르':'라 루비에르','스탕다르':'스탕다르 리에주'},
     TR:{'카슴파샤':'카심파샤','코자엘리스포르':'코카엘리스포르','파티흐 카라귐뤼크':'카라귀므뤼크','나질리':'나질리 벨레디예'},
     CN:{'상하이 포트':'상하이 하이강'}, AE:{'샤르자':'샤르자 FC'},
     TH:{'부리람':'부리람 유나이티드','BG 빠툼':'BG 빠툼 유나이티드','방콕 U':'방콕 유나이티드'},
     MY:{'슬랑오르':'슬랑오르 FC','트렝가누':'트렝가누 FC','사바':'사바 FC','피낭':'페낭 FC','파항':'스리 파항'},
     UZ:{'네프치':'네프치 페르가나','로코모티브':'로코모티브 타슈켄트'},
-    IQ:{'카르발라':'카르발라 SC','알 쿠와':'알 쿠와 알 자위야','에르빌':'에르빌 SC','나자프':'알 나자프'}
+    IQ:{'카르발라':'카르발라 SC','알 쿠와':'알 쿠와 알 자위야','에르빌':'에르빌 SC','나자프':'알 나자프','알 사마와':'사마와 SC'}
   };
   // AI market passes never rename clubs or move them between leagues, so one lookup per club is enough for the pass.
   let marketMemo = null;
@@ -136,12 +139,20 @@
     marketMemo = { parents: new Map(), fits: new Map(), levels: new Map() };
     try { return fn(); } finally { marketMemo = null; }
   };
+  function findReserveParent(s, club) {
+    const stem = reserveName(club.name), flag = s.leagues[club.league].flag;
+    const name = RESERVE_PARENT_NAMES[flag]?.[stem] || stem;
+    return name && s.clubs.find(c => c.id !== club.id && !reserveName(c.name) && (c.name === name || c.name === `${name} 2`) && s.leagues[c.league].flag === flag);
+  }
+  function restoreReserveLinks(s) {
+    for (const club of s.clubs) {
+      if (club.reserveParentId == null && reserveName(club.name)) club.reserveParentId = findReserveParent(s,club)?.id ?? null;
+    }
+  }
   const reserveParent = (s, club) => {
     if (club.reserveParentId !== undefined) return s.clubs[club.reserveParentId];
     if (marketMemo?.parents.has(club.id)) return marketMemo.parents.get(club.id);
-    const stem = reserveName(club.name), flag = s.leagues[club.league].flag;
-    const name = RESERVE_PARENT_NAMES[flag]?.[stem] || stem;
-    const parent = name && s.clubs.find(c => c.id !== club.id && !reserveName(c.name) && (c.name === name || c.name === `${name} 2`) && s.leagues[c.league].flag === flag);
+    const parent = findReserveParent(s,club);
     marketMemo?.parents.set(club.id, parent);
     return parent;
   };
@@ -492,6 +503,20 @@
       for (const p of s.players) for (const h of p.history || []) if (renamed.has(h.clubName)) h.clubName = renamed.get(h.clubName);
       for (const item of [...s.news,...s.transfers]) for (const [oldName,newName] of renamed) item.text=item.text.replaceAll(oldName,newName);
     }
+    // A change of affiliation is prospective. Match IDs and historical reports keep their original identity.
+    const affiliationRenames = new Map();
+    for (const club of s.clubs) {
+      const newName = LEAGUES.clubRenames[LEAGUES[club.origin]?.flag]?.[club.name];
+      if (!newName) continue;
+      const oldName = club.name;
+      affiliationRenames.set(oldName,newName);
+      club.name = newName;
+      if (LEAGUES[club.origin].tier===4) club.short = newName.replace(/\s/g,'').slice(0,3).toUpperCase();
+      if (club.stadium===oldName+' 파크') club.stadium = newName+' 파크';
+    }
+    if (affiliationRenames.size) {
+      for (const league of s.leagues) league.teams = league.teams.map(name=>affiliationRenames.get(name)||name);
+    }
     if (s.clubs.length < BASE_CLUBS) {
       const oldCount=s.clubs.length;
       [...s.players,...s.academy,...(s.retiredPlayers||[])].forEach(p=>{if(p.id>oldCount*22)p.youthProduct=true;});
@@ -499,7 +524,7 @@
       s.fixtures=schedule(s.clubs,s.leagues,s.calendarVersion===2);s.totalWeeks=s.fixtures.length;
     }
     s.leagues.forEach(l=>{l.pyramid=4;});
-    for (const club of s.clubs) if (reserveName(club.name) && club.reserveParentId === undefined) club.reserveParentId = reserveParent(s,club)?.id ?? null;
+    restoreReserveLinks(s);
     s.clubs.slice(1).forEach(c => clubFacilities(s, c.id));
     s.summerWeek ??= 0;
     s.loanDecisions ||= [];
@@ -1579,7 +1604,7 @@
       if (league.teams.length !== names.length || league.teams.some(name => !names.includes(name))) league.teams = names;
     });
     indexes.delete(s);
-    for (const club of s.clubs) if (reserveName(club.name) && club.reserveParentId === undefined) club.reserveParentId = reserveParent(s,club)?.id ?? null;
+    restoreReserveLinks(s);
     if(s.directorVersion===1)initializeDirectors(s);
   }
   function capPotential(p) {
