@@ -29,6 +29,10 @@ function render() {
   const r=c?.result;
   el('result').textContent=r?`${r.season}시즌 ${r.week}R${r.summerWeek?' · 여름 '+r.summerWeek+'주':''} · FA 영입 ${r.signed}명 · 영입 보류 ${r.skipped}명 · 옵션 임대 ${r.loaned}명 · 임대 대기 ${r.waiting}명`:
     c&&!c.hasAcademy?'이 구단은 자체 유스를 운영하지 않습니다.':'실행 기록이 없습니다.';
+  const reasons=r?.waitingReasons;
+  const waitingText=reasons?[[reasons.closed,'이적시장 종료'],[reasons.noOffer,'1,350분 조건에 맞는 제안 없음'],[reasons.noOption,'완전이적 옵션을 포함한 제안 없음']]
+    .filter(([n])=>n>0).map(([n,label])=>label+' '+n+'명').join(' · '):'';
+  el('waiting-reasons').textContent=waitingText;el('waiting-reasons').hidden=!waitingText;
   el('moves').replaceChildren(...(c?.moves||[]).map(t=>{const li=document.createElement('li');li.textContent=t;return li;}));
 }
 function send(action,value) {

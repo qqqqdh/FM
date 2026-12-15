@@ -7,7 +7,7 @@ function officeOverview(s,revision) {
   const result=s.youthMacroLast;
   return {name:s.clubs[0].name,season:s.season,week:s.week,total:s.totalWeeks,summer:s.summerWeek||0,
     revision,enabled:s.youthMacroEnabled===true,hasAcademy:!FM.reserveName(s.clubs[0].name),pending:!!s.pending,
-    budget:s.budget,open:FM.windowOpen(s),free:s.players.filter(p=>p.club===-1&&!p.retired&&p.age<=23).length,
+    budget:s.budget,open:FM.windowOpen(s),free:s.players.filter(FM.youthMacroFreeAgent).length,
     academy:s.academy.length,eligible:s.academy.filter(p=>!p.loan&&(p.potential<=90||p.age===23)).length,
     away:s.players.filter(p=>p.loan?.academy&&p.loan.owner===0&&p.loan.purchasePrice>0).length,
     result,moves:result?.recent||[]};

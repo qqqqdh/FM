@@ -2605,17 +2605,20 @@
   function loanOffers(s, id, wageShare = 0, minutes = 0) {
     return withMarketMemo(()=>marketLoanOffers(s,id,wageShare,minutes));
   }
-  function marketLoanOffers(s,id,wageShare,minutes){
+  function remainingLoanWeeks(s) {
+    const weeks=new Uint16Array(s.clubs.length);
+    for(const week of s.fixtures.slice(s.week===s.totalWeeks?0:s.week))
+      for(const cid of new Set(week.flat()))weeks[cid]++;
+    return weeks;
+  }
+  function marketLoanOffers(s,id,wageShare,minutes,weeksLeft=null){
     const p = player(s,id) || s.academy.find(p=>p.id===Number(id));
     if (!p || ![0,-2].includes(p.club) || p.loan || !Number.isInteger(wageShare) || wageShare < 0 || wageShare > 100 || !Number.isInteger(minutes) || minutes < 0 || minutes > 1800) return [];
     const squads=clubRosters(s), feeBase=value(p), salary=round(wage(p)*(100-wageShare)/100);
-    const weeksLeft=new Uint16Array(s.clubs.length);
-    if(minutes>0) for(const week of s.fixtures.slice(s.week===s.totalWeeks?0:s.week)) {
-      for(const cid of new Set(week.flat())) weeksLeft[cid]++;
-    }
+    if(minutes>0)weeksLeft??=remainingLoanWeeks(s);
     const offers=[];
     for(const c of s.clubs.slice(1)) {
-      if(minutes>weeksLeft[c.id]*90) continue;
+      if(weeksLeft && minutes>weeksLeft[c.id]*90) continue;
       const affiliate=reserveParent(s,c)?.id===0, fee=Math.max(1,Math.ceil(feeBase*(affiliate?.1:.2)));
       const capacity=clubMarketCapacity(s,c);
       if(fee>capacity.budget) continue;
@@ -2668,31 +2671,41 @@
     recordTransfer(s,p,{text,season:s.season,week:s.week,from:0,to:offer.club,fee:offer.fee,player:p.id});s.news.unshift({title:'임대 계약 체결',text,type:'transfer',week:s.week});fixLineups(s,academy?s.clubs[offer.club]:null);
     return {ok:true,message:text};
   }
+  const youthMacroFreeAgent=p=>p.club===-1&&!p.retired&&p.age<=23&&ovr(p)>=80;
+  const youthMacroLoanCandidate=p=>p.club===-2&&!p.loan&&(p.potential<=90||p.age===23);
+  const youthMacroLoanMinutes=1350;
   function runYouthMacro(s) {
     if(s.pending || reserveName(s.clubs[0].name)) return {ok:false,message:'경기 종료 후 자체 유스가 있는 구단에서 실행할 수 있습니다.'};
     const summary={season:s.season,week:s.week,summerWeek:s.summerWeek||0,signed:0,loaned:0,skipped:0,waiting:0,recent:[]};
     const remember=text=>{summary.recent.unshift(text);summary.recent.length=Math.min(summary.recent.length,6);};
-    const free=s.players.filter(p=>p.club===-1 && !p.retired && p.age<=23)
+    const free=s.players.filter(youthMacroFreeAgent)
       .sort((a,b)=>b.potential-a.potential || ovr(b)-ovr(a) || a.id-b.id);
-    withMarketMemo(()=>{
-      for(const p of free) {
-        if(deal(s,p.id,0,null,false,wageDemand(s,p).salary,null,true).ok) {
-          summary.signed++; remember(s.transfers[0].text);
-        } else summary.skipped++;
-      }
-    });
-    const eligible=s.academy.filter(p=>p.club===-2 && !p.loan && (p.potential<=90 || p.age===23));
+    const eligible=s.academy.filter(youthMacroLoanCandidate);
+    function signFreeAgent(p) {
+      const result=deal(s,p.id,0,null,false,wageDemand(s,p).salary,null,true);
+      if(!result.ok){summary.skipped++;return;}
+      summary.signed++;remember(s.transfers[0].text);
+      if(youthMacroLoanCandidate(p))eligible.push(p);
+    }
+    withMarketMemo(()=>free.forEach(signFreeAgent));
+    const open=windowOpen(s);
+    const weeks=open&&eligible.length?remainingLoanWeeks(s):null;
+    summary.waitingReasons={closed:0,noOffer:0,noOption:0};
+    // A borrower may release a player to make room. Handle that new FA in this run too.
     for(const p of eligible) {
-      if(windowOpen(s)) {
-        const offer=loanOffers(s,p.id).find(o=>o.purchasePrice>0);
-        if(offer) {
-          signLoanOffer(s,p,offer,offer.purchasePrice,0,0,0);
-          summary.loaned++;
-          remember(s.transfers[0].text);
-          continue;
-        }
+      if(!open){summary.waiting++;summary.waitingReasons.closed++;continue;}
+      const offers=withMarketMemo(()=>marketLoanOffers(s,p.id,0,youthMacroLoanMinutes,weeks));
+      const offer=offers.find(o=>o.purchasePrice>0);
+      if(!offer){
+        summary.waiting++;
+        if(offers.length)summary.waitingReasons.noOption++;
+        else summary.waitingReasons.noOffer++;
+        continue;
       }
-      summary.waiting++;
+      signLoanOffer(s,p,offer,offer.purchasePrice,0,youthMacroLoanMinutes,0);
+      summary.loaned++;remember(s.transfers[0].text);
+      const released=offer.outgoing==null?null:player(s,offer.outgoing);
+      if(released&&youthMacroFreeAgent(released))withMarketMemo(()=>signFreeAgent(released));
     }
     s.youthMacroLast=summary;
     s.news=s.news.slice(0,30);
@@ -4465,6 +4478,7 @@
   api.CLUB_LEGEND_RULE = CLUB_LEGEND_RULE;
   api.rawOvr = rawOvr;
   api.runYouthMacro = runYouthMacro;
+  api.youthMacroFreeAgent = youthMacroFreeAgent;
   api.countryFinanceScale = countryFinanceScale;
   api.seasonSteps = seasonSteps;
   api.legacyOvr = legacyOvr;
