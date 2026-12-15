@@ -63,12 +63,23 @@
   const knownPotential = (p, club) => (p.loan?.owner ?? p.club) === club.id || club.scouting?.some(r => r.player === p.id && r.remaining === 0) ? p.potential : estimatedPotential(p);
   const marketWage = p => round(.1 + Math.max(0, ovr(p) - 60) ** 2 * .0009 + Math.max(0, ovr(p) - 90) ** 2 * .001);
   const wage = p => p.salary ?? marketWage(p);
-  function clubPayrolls(s) {
+  function recordPlayerCost(p,club,key,amount) {
+    if (!amount) return;
+    p.clubCosts ||= {};
+    const account=p.clubCosts[club] ||= {};
+    account[key]=Math.round(((account[key]||0)+amount)*10000)/10000;
+  }
+  function clubPayrolls(s,post=false) {
     const due=new Float64Array(s.clubs.length);
     for(const p of s.players)if(p.club>=0){
       const amount=wage(p), owner=p.loan?.owner, share=p.loan?.wageShare||0;
-      due[p.club]+=amount*(owner>=0&&owner!==p.club?(100-share)/100:1);
-      if(owner>=0&&owner!==p.club)due[owner]+=amount*share/100;
+      const ownerShare=owner>=0 && owner!==p.club ? amount*share/100 : 0;
+      due[p.club]+=amount-ownerShare;
+      if (ownerShare) due[owner]+=ownerShare;
+      if (post) {
+        recordPlayerCost(p,p.club,'wages',amount-ownerShare);
+        recordPlayerCost(p,owner,'wages',ownerShare);
+      }
     }
     return Array.from(due,round);
   }
@@ -140,6 +151,21 @@
   const permanentTransfer = t => t.kind===undefined
     ? Number.isInteger(t.from)&&Number.isInteger(t.to)&&!/시즌 임대|임대료|\[(?:AI|2군) 임대\]|내부 이동/.test(t.text)
     : t.kind==='transfer'||t.kind==='free';
+  function playerFinances(s,p) {
+    const rows = new Map();
+    function row(club) {
+      if (!rows.has(club)) rows.set(club,{club,paid:0,received:0,wages:0,otherPaid:0,otherReceived:0});
+      return rows.get(club);
+    }
+    for (const t of s.transfers) {
+      if (t.player!==p.id || !Number.isInteger(t.to) || !Number.isInteger(t.from)) continue;
+      if (t.to>=0) row(t.to).paid+=t.cost??t.fee??0;
+      if (t.from>=0) row(t.from).received+=t.fee||0;
+      if (t.compensation?.club>=0) row(t.compensation.club).received+=t.compensation.fee||0;
+    }
+    for (const [club,account] of Object.entries(p.clubCosts||{})) Object.assign(row(Number(club)),account);
+    return [...rows.values()];
+  }
   function lockedTransfers(s){
     const window=transferWindow(s,s.week);
     const ids=new Set();
@@ -161,20 +187,29 @@
     const level=count?(base+total/count)/2:base;
     marketMemo?.levels.set(li,level);return level;
   }
+  function trackFourthSigning(s,p,club) {
+    if (p && club && p.age<=23 && s.leagues[club.league].tier===4)
+      (p.fourthRecruitments ||= []).push({club:club.id,start:marketTick(s),minutes:0});
+  }
   const recordTransfer = (s, p, entry) => {
     const buyer=s.clubs[entry.to];
     const recruitment=buyer?.id>0?{coachStyle:buyer.coachStyle,skills:Object.fromEntries(['passing','vision','dribbling','stamina','acceleration','tackling'].map(key=>[key,detail(p).attributes[key]]))}:{};
     const director=directorOf(s,buyer),seller=directorOf(s,s.clubs[entry.from]);
     const kind=entry.kind || (entry.to===undefined?'release':entry.text.includes('[1군 승격]')?'internal':p.loan?'loan':entry.from===-1?'free':'transfer');
+    if (kind==='free'||kind==='transfer') {
+      trackFourthSigning(s,p,buyer);
+      if (entry.swapPlayer!==undefined) trackFourthSigning(s,player(s,entry.swapPlayer),s.clubs[entry.from]);
+    }
     const assessedValue=director?value(p,knownPotential({...p,club:entry.from},buyer)):value(p);
     if(director&&kind!=='internal'){
       const a=directorActivity(s,buyer);
+      if (kind==='transfer' && domesticLowerSeller(s,buyer,s.clubs[entry.from])) countDomesticSearch(a,'signed');
       if(kind==='loan'){a.loans++;a.fees+=entry.cost??entry.fee??0;}
       else if(['free','transfer'].includes(kind)){a.signings++;a.ageTotal+=p.age;a.u23+=Number(p.age<=23);a.u21+=Number(p.age<=21);a.fees+=entry.cost??entry.fee??0;a.fa+=Number(kind==='free');if(kind==='transfer'&&entry.fee>0){a.paid++;a.paidFees+=entry.fee;a.paidValue+=assessedValue;}}
     }
     if(kind==='internal')p.reserveCallUp={reserve:entry.from,parent:entry.to,season:s.season,week:s.week,minutes:0};
     if(seller&&kind==='transfer'){const a=directorActivity(s,s.clubs[entry.from]);a.sales++;a.salesFees+=entry.fee||0;a.olderSales+=Number(p.age>=29);}
-    s.transfers.unshift({ ...entry, kind, age:p.age, ovr:ovr(p), ...recruitment, ...(director?{directorId:director.id,investment:director.investment,football:director.football,assessedValue}:{}), ...(seller?{sellerDirectorId:seller.id,sellerInvestment:seller.investment}:{}) });
+    s.transfers.unshift({ ...entry, kind, age:p.age, ovr:ovr(p), ...(buyer?{toTier:s.leagues[buyer.league].tier}:{}), ...(s.clubs[entry.from]?{fromTier:s.leagues[s.clubs[entry.from].league].tier}:{}), ...recruitment, ...(director?{directorId:director.id,investment:director.investment,football:director.football,assessedValue}:{}), ...(seller?{sellerDirectorId:seller.id,sellerInvestment:seller.investment}:{}) });
     if(marketMemo?.lockedTransfers&&transferWindow(s,s.week)&&(kind==='transfer'||kind==='free')){
       marketMemo.lockedTransfers.add(p.id);
       if(entry.swapPlayer!==undefined)marketMemo.lockedTransfers.add(entry.swapPlayer);
@@ -192,6 +227,8 @@
   const loyalty = (s, p) => p.joinedClub === (p.loan?.owner ?? (p.club === -2 ? 0 : p.club)) && p.club !== -1 ? clamp(Math.floor((marketTick(s) - (p.joinedAt ?? marketTick(s))) / 52 * 10), 0, 80) : 0;
   function movePlayer(s, p, club) {
     const offer = p.contractOffer;
+    const spell=p.fourthRecruitments?.at(-1);
+    if (spell && spell.end===undefined && spell.club!==club) spell.end=marketTick(s);
     const from = p.loan?.owner ?? p.club;
     discardAuction(s,p.id,'cancelled');
     if(marketMemo?.auctionSquads){if(p.club>=0)marketMemo.auctionSquads[p.club]=marketMemo.auctionSquads[p.club].filter(q=>q!==p);if(club>=0)marketMemo.auctionSquads[club].push(p);}
@@ -509,6 +546,7 @@
     delete s.economyPolicyVersion;
     s.academy.forEach(p => { p.joinedClub ??= 0; p.joinedAt ??= marketTick(s); });
     s.aiAcademy ||= [];
+    s.costTrackingStart ??= {season:s.season,week:s.week,summerWeek:s.summerWeek||0};
     s.facilities.recovery ??= 0;
     s.facilities.stadium ??= 0;
     // Reprice outstanding offers once when loading the new economy; keep cash and player progress.
@@ -825,7 +863,15 @@
     if (p.retired || p.loan) return false;
     if (p.club === -1) return true;
     squad ||= roster(s, p.club);
-    return squad.length > 16 && squad.filter(x => x.pos === p.pos && available(x)).length > (p.pos === 'GK' ? 1 : 3);
+    if (squad.length <= 16 || squad.filter(x => x.pos === p.pos && available(x)).length <= (p.pos === 'GK' ? 1 : 3)) return false;
+    const club = s.clubs[p.club];
+    if (!club.id || reserveName(club.name)) return true;
+    const position = detail(p).position, slots = SLOTS[club.tactics.formation].filter(slot => slot === position).length;
+    if (!slots) return true;
+    const remaining = squad.filter(q => q !== p && detail(q).position === position);
+    // Matchday cover can include a loanee, but a loan ending at the next transition is not a permanent successor.
+    return remaining.filter(available).length >= slots
+      && remaining.filter(q => !q.loan).length >= (position === 'CB' || position === 'GK' ? slots+1 : slots);
   }
   function fixLineups(s) {
     const squads = clubRosters(s);
@@ -905,7 +951,7 @@
     const training = trainingCompensation(s,p);
     if (round(cash + (training?.fee || 0)) > auctionAvailable(s,0,id)) return { ok: false, message: '이적 예산이 부족합니다. 다른 입찰 예약금과 FA 보상금을 확인하세요.' };
     if ((loan && (swap || p.club === -1)) || (swap && p.club === -1)) return { ok: false, message: '임대 및 자유 계약에는 선수 교환을 사용할 수 없습니다.' };
-    if (academy && (loan || swap || p.age > 23 || reserveName(s.clubs[0].name) || s.leagues[0].tier===4)) return {ok:false,message:'23세 이하 선수의 완전 이적만 유스로 바로 등록할 수 있습니다. 4부 구단은 아카데미를 운영하지 않습니다.'};
+    if (academy && (loan || swap || p.age > 23 || reserveName(s.clubs[0].name))) return {ok:false,message:'23세 이하 선수의 완전 이적만 유스로 바로 등록할 수 있습니다. 2군 구단은 자체 아카데미를 운영하지 않습니다.'};
     if (!canRelease(s, p.id)) return { ok: false, message: '상대 구단이 해당 포지션의 선수 부족으로 판매를 거절했습니다.' };
     if (swap && !canRelease(s, swap.id)) return { ok: false, message: '우리 팀의 최소 인원(17명)과 포지션별 선수 수를 유지해야 합니다.' };
     if (!swap && !academy && roster(s).length >= 25) return { ok: false, message: '최대 등록 인원은 25명입니다. 먼저 선수를 매각하세요.' };
@@ -944,9 +990,16 @@
     const form=clamp(((p.goals||0)+(p.leagueStats?.assists||0))/Math.max(10,p.appearances||0),0,1);
     return round(Math.max(.1,value(p)*contractPriceFactor(s,p)*retentionMultiplier(s,p)*(p.club?goal(club).sell:1)*(.92+liquidity*.025+form*.04)));
   }
+  function marketOutgoing(s,club,squad,p) {
+    if (squad.length < 25) return null;
+    const position=detail(p).position, withArrival=[...squad,p], needs=lineupNeeds(club,squad);
+    const surplus=q=>!needs[q.position] || squad.filter(v=>v.position===q.position).length>needs[q.position].slots+1;
+    return squad.filter(q => !q.loan && canRelease(s,q.id,withArrival) &&
+      (q.pos===p.pos && clubFit(club,q)+2<clubFit(club,p) || needs[position]?.short && surplus(q)))
+      .sort((a,b)=>clubFit(club,a)-clubFit(club,b))[0] || null;
+  }
   function auctionPlan(s,p,club,squad=auctionSquad(s,club.id),except=null){
-    let outgoing=null;
-    if(squad.length>=25)outgoing=squad.filter(q=>q.pos===p.pos&&!q.loan&&clubFit(club,q)+2<clubFit(club,p)&&canRelease(s,q.id,squad)).sort((a,b)=>clubFit(club,a)-clubFit(club,b))[0]||null;
+    const outgoing=marketOutgoing(s,club,squad,p);
     const terms=transferTerms(s,p,club,0,squad.filter(q=>q!==outgoing));if(!terms.ok)return null;
     const appraisal=auctionValuation(s,p,club,squad.filter(q=>q!==outgoing),terms.salary),assessed=appraisal.base,investment=directorOf(s,club)?.investment||'balanced';
     const urgency=clamp(terms.score/12,0,1),comfort=clamp(auctionAvailable(s,club.id,except)/Math.max(1,clubMarketFinances(s,club).baseBudget)/5,0,1);
@@ -989,6 +1042,7 @@
     for(const {club,plan} of plans){
       const cash=auctionOpeningBid(a.reserve,plan);
       a.bids.push({club,...plan,cash,credit:0,withdrawn:false,raises:0});
+      if (domesticLowerSeller(s,s.clubs[club],s.clubs[p.club])) countDomesticSearch(directorActivity(s,s.clubs[club]),'bids');
     }
     s.transferAuctions.push(a);
     return {ok:true,auction:a,message:`${p.name} 다자 입찰 개시 · ${a.bids.length}개 구단 참여`};
@@ -1011,10 +1065,10 @@
       let valid=b.cash<=auctionAvailable(s,b.club,a.player)+.001&&b.salary>=wageDemand(s,p,b.club).salary;
       if(b.club===0){
         const swap=b.swap?player(s,b.swap):null;
-        valid&&=(!b.swap||swap?.club===0&&!transferLocked(s,swap.id)&&b.credit===Math.floor(value(swap)*.85)&&!swap.loan&&canRelease(s,swap.id)&&directorRecruitment(s,swap,s.clubs[a.seller])!==null&&wage(swap)>=wageDemand(s,swap,a.seller).salary)&&(!b.academy?roster(s).length-(swap?1:0)<25:p.age<=23&&!reserveName(s.clubs[0].name)&&s.leagues[0].tier<4)&&(!under23Side(s.clubs[0])||p.age<=23);
+        valid&&=(!b.swap||swap?.club===0&&!transferLocked(s,swap.id)&&b.credit===Math.floor(value(swap)*.85)&&!swap.loan&&canRelease(s,swap.id)&&directorRecruitment(s,swap,s.clubs[a.seller])!==null&&wage(swap)>=wageDemand(s,swap,a.seller).salary)&&(!b.academy?roster(s).length-(swap?1:0)<25:p.age<=23&&!reserveName(s.clubs[0].name))&&(!under23Side(s.clubs[0])||p.age<=23);
       }else{
         const squad=auctionSquad(s,b.club),out=b.outgoing?player(s,b.outgoing):null;
-        valid&&=(!out||out.club===b.club&&!out.loan&&canRelease(s,out.id,squad))&&transferTerms(s,p,s.clubs[b.club],b.cash,squad.filter(q=>q!==out),a.player).ok;
+        valid&&=(!out||out.club===b.club&&!out.loan&&canRelease(s,out.id,[...squad,p]))&&transferTerms(s,p,s.clubs[b.club],b.cash,squad.filter(q=>q!==out),a.player).ok;
       }
       if(!valid){b.withdrawn=true;b.withdrawReason='conditions';}
       return valid&&auctionOffer(b)>=a.reserve;
@@ -1053,7 +1107,7 @@
     p.salary=bid.salary;p.contract=Math.max(p.contract,s.season+2);p.morale=85;movePlayer(s,p,to);
     if(bid.academy){p.club=-2;s.players=s.players.filter(q=>q!==p);s.academy.push(p);s.scouting=s.scouting.filter(r=>r.player!==p.id);s.watch=s.watch.filter(id=>id!==p.id);indexes.delete(s);}
     const text=`${from>0&&to>0?'[세계 이적] ':''}${p.name}: ${s.clubs[from].name} → ${s.clubs[to].name} · ${cash}억${swap?' + '+swap.name+' 교환':''}`;
-    recordTransfer(s,p,{text,season:s.season,week:s.week,from,to,fee:cash,player:p.id,...(swap?{swapPlayer:swap.id}:{}),auctionBidders:a.bids.length,auctionRounds:a.round});
+    recordTransfer(s,p,{text,season:s.season,week:s.week,from,to,fee:cash,player:p.id,...(swap?{swapPlayer:swap.id}:{}),recruitmentReason:bid.reason,auctionBidders:a.bids.length,auctionRounds:a.round});
     if(from===0||to===0||a.bids.some(b=>b.club===0))s.news.unshift({title:'경쟁 입찰 결과',text,type:'transfer',week:s.week});
     return {ok:true,message:`${p.name} → ${s.clubs[to].name} · ${cash}억 낙찰`};
   }
@@ -1166,6 +1220,7 @@
     if (s.budget < penalty) return { ok: false, message: `계약 해지 위약금(${penalty.toFixed(1)}억 원)을 지급할 구단 예산이 부족합니다. (현재 예산: ${s.budget.toFixed(1)}억 원)` };
 
     transact(s, -penalty, '계약 해지 위약금');
+    recordPlayerCost(p,0,'otherPaid',penalty);
     movePlayer(s, p, -1);
     p.transferListed = false;
     p.contract = s.season + 1;
@@ -1220,7 +1275,12 @@
   }
   function simulate(s, h, a, period = 1, offset = 0, neutral = false, score = [0, 0]) {
     const hs=strength(s,h), as=strength(s,a), ht=s.clubs[h].tactics, at=s.clubs[a].tactics;
-    const expectations=[clamp(1.25+(hs.attack-as.defense)*.039+(neutral?0:.2)+(at.line===1&&ht.passing===2?.22:0),.25,3.8),clamp(1.25+(as.attack-hs.defense)*.039+(ht.line===1&&at.passing===2?.22:0),.25,3.8)];
+    const opportunity = (team, opponent, tactic, opposingTactic, home) => {
+      const territory = clamp((team.control-opponent.control)*.008,-.34,.34);
+      const transition = opposingTactic.line===1 && tactic.passing===2 ? .12 : 0;
+      return clamp(1.42+(team.attack-opponent.defense)*.033+territory+transition+(home&&!neutral?.2:0),.3,3.8);
+    };
+    const expectations=[opportunity(hs,as,ht,at,true),opportunity(as,hs,at,ht,false)];
     const late = clamp((offset + period * 45 - 55) / 35, 0, 1);
     for (let side = 0; side < 2; side++) {
       const gap = score[1-side] - score[side];
@@ -1273,6 +1333,9 @@
       const minutesBefore=stats.minutes;
       for(const key of ['starts','minutes','goals','assists','shots','onTarget'])stats[key]+=record[key]||0;
       const club=s.clubs[p.club], callUp=p.reserveCallUp;
+      if (p.academyOrigin?.club===p.club) p.academyOrigin.minutes+=record.minutes;
+      const signing=p.fourthRecruitments?.at(-1);
+      if (signing?.club===p.club && signing.end===undefined) signing.minutes+=record.minutes;
       if (p.age<=23 && club?.development) club.development.under23Minutes+=record.minutes;
       if (callUp && p.club===callUp.parent && s.season<=callUp.season+1) {
         const source=s.clubs[callUp.reserve]?.development;
@@ -1548,6 +1611,16 @@
     const totalWeight = weights.reduce((n, w) => n + w, 0), byFlag = new Map();
     if (squads) for (const c of s.clubs.slice(1)) { const flag = s.leagues[c.league].flag; if (!byFlag.has(flag)) byFlag.set(flag, []); byFlag.get(flag).push(c.id); }
     const eliteSources = squads ? [...new Set(s.players.filter(p => p.club > 0 && !p.loan && ovr(p) >= 85).map(p => p.club))] : [];
+    const domesticProspects = new Map();
+    if (squads) for (const p of s.players) {
+      if (p.club<=0 || p.loan || p.age>30) continue;
+      const league=s.leagues[s.clubs[p.club].league];
+      if (league.tier===1) continue;
+      const key=league.flag+':'+detail(p).position;
+      if (!domesticProspects.has(key)) domesticProspects.set(key,[]);
+      domesticProspects.get(key).push({player:p,rating:ovr(p)});
+    }
+    for (const pool of domesticProspects.values()) pool.sort((a,b)=>b.rating-a.rating||a.player.age-b.player.age);
     const pickBuyer = () => { let r = rng(s) * totalWeight; for (let id = 1; id < weights.length; id++) { r -= weights[id]; if (r < 0) return id; } return weights.length - 1; };
     if (squads) for (let i = 0; i < Math.ceil(s.clubs.length / 8); i++) {
       const buyer = pickBuyer(), squad = squads[buyer];
@@ -1557,7 +1630,20 @@
       const club = s.clubs[buyer], tier = s.leagues[club.league].tier;
       const level=leagueMarketLevel(s,club.league),elite=eliteSources.filter(id=>leagueMarketLevel(s,s.clubs[id].league)<level);
       const local = byFlag.get(s.leagues[club.league].flag).filter(id => id !== buyer && leagueMarketLevel(s,s.clubs[id].league)<=level);
-      const sellers = [...new Set([...club.scouting.filter(r => r.remaining === 0).map(r => player(s,r.player)?.club).filter(id => id > 0), ...Array.from({length:clubMarketCapacity(s,club).rating>=90&&elite.length ? (directorOf(s,club)?.investment==='winNow'?12:8) : 0}, () => elite[Math.floor(rng(s) * elite.length)]), ...Array.from({length:local.length ? 4 : 0}, () => local[Math.floor(rng(s) * local.length)]), ...Array.from({length:2}, () => 1 + Math.floor(rng(s) * (s.clubs.length - 1)))])];
+      const needs=lineupNeeds(club,squad), capacity=clubMarketCapacity(s,club);
+      const priorities=Object.entries(needs).sort(([,a],[,b])=>b.short-a.short || Number(b.successor)-Number(a.successor) || a.floor-b.floor);
+      const domesticSellers=[];
+      if (tier<4) for (const [position,need] of priorities.slice(0,2)) {
+        const pool=domesticProspects.get(s.leagues[club.league].flag+':'+position)||[];
+        const target=pool.find(({player:q,rating})=>s.leagues[s.clubs[q.club].league].tier>tier && rating<=capacity.rating &&
+          (!need.successor || need.short || q.age<=25) && wage(q)<=capacity.wage && value(q)<=capacity.budget &&
+          !transferLocked(s,q.id) && canRelease(s,q.id,squads[q.club]));
+        if (target) {
+          domesticSellers.push(target.player.club);
+          countDomesticSearch(directorActivity(s,club),'shortlisted');
+        }
+      }
+      const sellers = [...new Set([...domesticSellers,...club.scouting.filter(r => r.remaining === 0).map(r => player(s,r.player)?.club).filter(id => id > 0), ...Array.from({length:clubMarketCapacity(s,club).rating>=90&&elite.length ? (directorOf(s,club)?.investment==='winNow'?12:8) : 0}, () => elite[Math.floor(rng(s) * elite.length)]), ...Array.from({length:local.length ? 4 : 0}, () => local[Math.floor(rng(s) * local.length)]), ...Array.from({length:2}, () => 1 + Math.floor(rng(s) * (s.clubs.length - 1)))])];
       // Nothing moves until this buyer's best deal is chosen, so peer floors and core players hold for the whole scan.
       const fit = q => clubFit(club,q);
       const floors = new Map(), cores = new Map();
@@ -1569,8 +1655,9 @@
         if (buyer === seller) continue;
         const sellerSquad = squads[seller];
         for (const p of sellerSquad) {
-          if (transferLocked(s,p.id) || auctionOf(s,p.id) || p.age > (ovr(p) >= 85 ? 34 : 32) || !canRelease(s,p.id,sellerSquad) || fit(p) <= floor(p.pos) + 2) continue;
-          const outgoing = squad.length >= 25 ? squad.filter(q => q.pos === p.pos && fit(q) + 2 < fit(p) && canRelease(s,q.id,squad)).sort((a,b) => fit(a)-fit(b))[0] : null;
+          const need=needs[detail(p).position];
+          if (transferLocked(s,p.id) || auctionOf(s,p.id) || p.age > (ovr(p) >= 85 ? 34 : 32) || !canRelease(s,p.id,sellerSquad) || (!need?.short && !(need?.successor && p.age<=25) && fit(p) <= floor(p.pos) + 2)) continue;
+          const outgoing = marketOutgoing(s,club,squad,p);
           const fee = auctionReserve(s,p);
           const terms = transferTerms(s,p,s.clubs[buyer],fee,squad.filter(q => q !== outgoing));
           if (!terms.ok) continue;
@@ -1727,7 +1814,7 @@
     if (sale) club.marketSpending.sales = round((account.sales || 0) + amount);
   }
   function settleAIWeeklyFinances(s,homeGames=null) {
-    const due=clubPayrolls(s);
+    const due=clubPayrolls(s,true);
     const squads=homeGames?clubRosters(s):null;
     for(const club of s.clubs.slice(1)){
       if(homeGames){
@@ -1750,15 +1837,22 @@
     return renewals;
   }
   function carryAIMarketBudgets(s) {
-    const payrolls=clubPayrolls(s),renewals=clubRenewalBonuses(s,s.season+1);
+    const payrolls=clubPayrolls(s),renewals=clubRenewalBonuses(s,s.season+1),squads=clubRosters(s);
     for (const club of s.clubs.slice(1)) {
       const capacity=clubMarketFinances(s,club);
       // Reserve renewal bonuses and four weeks of payroll after allowing for the next annual grant.
       const sales=club.marketSpending?.season===s.season?club.marketSpending.sales||0:0;
       const carried=capacity.baseBudget+capacity.carryover+capacity.income-capacity.spent;
-      const protectedCash=Math.max(capacity.baseBudget*(club.objective==='promotion'?.75:.5),round(payrolls[club.id]*4+renewals[club.id]-capacity.baseBudget))+Math.min(sales,capacity.baseBudget*.5);
+      const operatingReserve=Math.max(capacity.baseBudget*(club.objective==='promotion'?.75:.5),round(payrolls[club.id]*4+renewals[club.id]-capacity.baseBudget));
+      const roleNeeds = lineupNeeds(club,squads[club.id]);
+      const shortages = Object.values(roleNeeds).filter(need => need.short || need.successor).length;
+      const nextFacility = facilityPriorities(s,club).find(key => clubFacilities(s,club.id)[key] < upgradeLimit('facilities',key));
+      const facilityCost = nextFacility ? upgradeCost({facilities:clubFacilities(s,club.id)},'facilities',nextFacility) : 0;
+      // Fund one construction and at most two missing roles from this year's real sales; unused plans expire next year.
+      const reinvestment = round(Math.min(sales,capacity.baseBudget*.5 + Math.min(sales*.5, facilityCost+Math.min(2,shortages)*capacity.baseBudget)));
+      const protectedCash=operatingReserve+reinvestment;
       const operating=round(Math.max(0,carried-protectedCash)*.9);
-      if(operating>0){s.economyLog ||= [];s.economyLog.push({club:club.id,season:s.season,baseBudget:capacity.baseBudget,carryover:carried,operating,squadCost:0,reason:'idle_cash'});}
+      if(operating>0 || reinvestment>0){s.economyLog ||= [];s.economyLog.push({club:club.id,season:s.season,baseBudget:capacity.baseBudget,carryover:carried,operating,reinvestment,facility:nextFacility,shortages,squadCost:0,reason:'idle_cash'});}
       club.marketSpending={season:s.season+1,amount:0,income:0,carryover:round(carried-operating),wages:0};
     }
   }
@@ -1814,7 +1908,14 @@
     const score=recruitmentScore(s,p,club,squad.filter(q=>q!==p),salary);
     if(score===null)return {ok:false,message:`${club.name}이 주급 한도·포지션 수요·등록 인원을 검토한 뒤 영입을 거절했습니다.`};
     const position=detail(p).position, peers=squad.filter(q=>q!==p&&detail(q).position===position).sort((a,b)=>ovr(b)-ovr(a));
-    const reason=peers.length?`${position} 보강 · 현 선수 최고 OVR ${ovr(peers[0])}`:`${position} 전문 선수 부족`;
+    const slots=SLOTS[club.tactics.formation].filter(slot=>slot===position).length;
+    const need=roleNeed(peers,slots);
+    if (cash>0 && !need.short && peers.length>=Math.max(1,slots) && cash>capacity.budget*.5) {
+      const needs=lineupNeeds(club,squad);
+      if (Object.values(needs).some(role=>role.short) && auctionAvailable(s,club.id,auctionPlayer)-cash<Math.min(capacity.baseBudget*.35,capacity.budget*.3))
+        return {ok:false,message:'선발 공백을 보강할 자금을 남겨야 합니다.'};
+    }
+    const reason=need.short?`${position} 가용 선발 부족`:need.successor && p.age<=25?`${position} 장기 후계자`:peers.length?`${position} 보강 · 현 선수 최고 OVR ${ovr(peers[0])}`:`${position} 전문 선수 부족`;
     return {ok:true,salary,score:score+(productive?3:0),budget:capacity.budget,reason};
   }
   // A player's fit at his own position for a club's tactics; attributes and tactics stay fixed during a market pass.
@@ -1824,6 +1925,18 @@
     if (!fits) marketMemo.fits.set(club.id, fits = new Map());
     if (!fits.has(p)) fits.set(p, tacticalValue(p,detail(p).position,club.tactics));
     return fits.get(p);
+  }
+  function roleNeed(peers,slots) {
+    const owned=peers.filter(q=>!q.loan);
+    const starters=owned.slice().sort((a,b)=>ovr(b)-ovr(a)).slice(0,slots);
+    const floor=starters.length ? ovr(starters[starters.length-1]) : 40;
+    const successor=starters.some(q=>q.age>=30) && !owned.some(q=>q.age<=25 && q.potential>=floor-4 && ovr(q)>=floor-12);
+    return {slots,floor,short:Math.max(0,slots-peers.filter(available).length,slots-owned.length),successor};
+  }
+  function lineupNeeds(club,squad) {
+    const slots=SLOTS[club.tactics.formation], needs={};
+    for (const pos of new Set(slots)) needs[pos]=roleNeed(squad.filter(q=>detail(q).position===pos),slots.filter(slot=>slot===pos).length);
+    return needs;
   }
   function recruitmentScore(s, p, club, squad, salary, loan = false) {
     const capacity=clubMarketCapacity(s,club),maxWage=capacity.wage;
@@ -1844,13 +1957,15 @@
     // AM/DM signings may justify a formation change; reject weak speculative purchases.
     if (!currentSlots && (!['AM','DM'].includes(position) || rating < Math.max(floor, ...squad.filter(q => q.pos === 'MF').map(ovr)))) return null;
     const starters = currentSlots || 1;
-    const target = peers.length ? fit(peers[Math.min(Math.max(0,starters-1),peers.length-1)]) : 45;
+    const need=roleNeed(peers,currentSlots), ready=peers.filter(available);
+    const target = ready.length>=starters ? fit(ready[starters-1]) : Math.max(45,floor);
     const candidate = fit(p);
     const potential = knownPotential(p, club);
     const projected = reserve&&p.age<=21 ? candidate+Math.max(0,potential-rating)/2 : candidate;
-    if (!loan && peers.length >= starters + 1 && projected < fit(peers[0]) + 2) return null;
-    if (projected < target - 1 && !(p.age <= 23 && potential > target + 4 && candidate >= target - 6)) return null;
-    return projected - target + (p.age <= 23 ? Math.max(0,potential-rating)*.1 : 0) + (capacity.level-66)*.375 + investmentScore;
+    const successor=need.successor && !loan && p.age<=25 && potential>=need.floor-4 && rating>=need.floor-12;
+    if (!need.short && !successor && !loan && peers.length >= starters + 1 && projected < fit(peers[0]) + 2) return null;
+    if (!successor && projected < target - 1 && !(p.age <= 23 && potential > target + 4 && candidate >= target - 6)) return null;
+    return projected - target + Math.min(2,need.short)*9 + (successor?8:0) + (p.age <= 23 ? Math.max(0,potential-rating)*.1 : 0) + (capacity.level-66)*.375 + investmentScore;
   }
   function loanOffers(s, id, wageShare = 0, minutes = 0) {
     return withMarketMemo(()=>marketLoanOffers(s,id,wageShare,minutes));
@@ -1948,14 +2063,54 @@
   function aiContractMarket(s) {
     return withMarketMemo(()=>aiContractPass(s));
   }
+  function signFreeAgent(s,p,club,squad,salary,years,bonus,reason) {
+    const training=trainingCompensation(s,p,club.id), cost=round(bonus+(training?.fee||0));
+    spendTransferBudget(s,club.id,cost);
+    if(training) { if(training.club===0)transact(s,training.fee,training.label+' 수입'); else receiveTransferIncome(s,training.club,training.fee); }
+    movePlayer(s,p,club.id); p.salary=salary; p.contract=s.season+years; p.promised='rotation'; p.morale=75;
+    squad.push(p);
+    const text=`${p.name} → ${club.name} · FA 영입 · 계약 보너스 ${bonus}억${training ? ` · ${training.label} ${training.fee}억 → ${s.clubs[training.club].name}` : ''} · 주급 ${salary.toFixed(2)}억`;
+    recordTransfer(s,p,{text,season:s.season,week:s.week,from:-1,to:club.id,fee:bonus,cost,...(reason?{recruitmentReason:reason}:{}),...(training?{compensation:training}:{}),player:p.id});
+    s.news.unshift({title:'자유계약 선수의 새 출발',text,type:'transfer',week:s.week});
+  }
+  function coverVacancies(s,squads,signed) {
+    if (!windowOpen(s)) return;
+    const byPosition=new Map(), tick=marketTick(s);
+    for (const p of s.players) {
+      if (p.club!==-1 || !available(p) || p.contractOffer?.expires>=tick || transferLocked(s,p.id)) continue;
+      const pos=detail(p).position;
+      if (!byPosition.has(pos)) byPosition.set(pos,[]);
+      byPosition.get(pos).push({p,rating:ovr(p),bonus:Math.max(1,Math.round(value(p)*.2))});
+    }
+    for (const candidates of byPosition.values()) candidates.sort((a,b)=>(b.rating-Math.max(0,b.p.age-29))-(a.rating-Math.max(0,a.p.age-29)) || a.p.age-b.p.age);
+    for (const club of s.clubs.slice(1)) {
+      if ((club.id+tick)%4 || signed.has(club.id) || club.coverSearchTick===tick || reserveName(club.name)) continue;
+      const squad=squads[club.id], needs=lineupNeeds(club,squad);
+      const gap=Object.entries(needs).filter(([pos,need])=>need.short && (pos==='CB' || pos==='GK' || !squad.some(p=>p.position===pos)))
+        .sort(([,a],[,b])=>b.short-a.short)[0];
+      if (!gap) continue;
+      const [position]=gap, capacity=clubMarketCapacity(s,club), budget=auctionAvailable(s,club.id);
+      for (const {p,rating,bonus} of byPosition.get(position)||[]) {
+        if (p.club!==-1 || rating>capacity.rating || rating<capacity.level-18 || directorRecruitment(s,p,club)===null) continue;
+        const salary=wageDemand(s,p,club.id).salary;
+        if (salary>capacity.wage || bonus+(trainingCompensation(s,p,club.id)?.fee||0)>budget) continue;
+        const out=marketOutgoing(s,club,squad,p);
+        if (recruitmentScore(s,p,club,out?squad.filter(q=>q!==out):squad,salary)===null) continue;
+        if (out) { movePlayer(s,out,-1); squad.splice(squad.indexOf(out),1); }
+        signFreeAgent(s,p,club,squad,salary,p.age>=31?1:2,bonus,position+' 선발 공백');
+        club.coverSearchTick=tick;
+        break;
+      }
+    }
+  }
   function aiContractPass(s){
-    const squads = clubRosters(s);
-    const suitors = (p, salary) => s.clubs.slice(1).map(c => ({ club:c.id, score:recruitmentScore(s,p,c,squads[c.id],salary) })).filter(c => c.score !== null).sort((a,b) => b.score-a.score || a.club-b.club);
     if(windowOpen(s)) for(const p of s.players.filter(p=>p.loan?.purchasePrice!=null&&p.club>0&&!transferLocked(s,p.id))) {
       const loan=p.loan, reason=buyoutAssessment(s,p).reason || 'accepted';
       loan.buyoutChecks ||= {}; loan.buyoutChecks[reason]=(loan.buyoutChecks[reason]||0)+1;
       if(reason==='accepted')buyLoanPlayer(s,p.id);
     }
+    const squads = clubRosters(s);
+    const suitors = (p, salary) => s.clubs.slice(1).map(c => ({ club:c.id, score:recruitmentScore(s,p,c,squads[c.id],salary) })).filter(c => c.score !== null).sort((a,b) => b.score-a.score || a.club-b.club);
     const signedClubs = new Set();
     for (const p of shuffle(s, s.players.filter(p => p.club === -1&&!transferLocked(s,p.id))).sort((a,b) => Number(!!b.contractOffer)-Number(!!a.contractOffer))) {
       if (rng(s) >= .035) continue;
@@ -1968,17 +2123,10 @@
       if ((!choices.length && !promised) || rng(s) >= .35) continue;
       const choice = promised || choices[Math.floor(rng(s) * Math.min(6,choices.length))];
       const agreed = promised ? p.contractOffer.salary : salary, years=promised?p.contractOffer.years:(p.age>=31?1:2);
-      const training=trainingCompensation(s,p,choice.club);
-      const signingCost=cost(choice.club);
-      spendTransferBudget(s,choice.club,signingCost);
-      if(training) { if(training.club===0)transact(s,training.fee,training.label+' 수입'); else receiveTransferIncome(s,training.club,training.fee); }
-      movePlayer(s,p,choice.club); p.salary = agreed; p.contract = s.season + years; p.promised='rotation'; p.transferListed=false; p.morale=75;
-      squads[choice.club].push(p);
+      signFreeAgent(s,p,s.clubs[choice.club],squads[choice.club],agreed,years,bonus);
       signedClubs.add(choice.club);
-      const text = `${p.name} → ${s.clubs[choice.club].name} · FA 영입 · 계약 보너스 ${bonus}억${training ? ` · ${training.label} ${training.fee}억 → ${s.clubs[training.club].name}` : ''} · 주급 ${agreed.toFixed(2)}억`;
-      recordTransfer(s,p,{text,season:s.season,week:s.week,from:-1,to:choice.club,fee:bonus,cost:signingCost,...(training?{compensation:training}:{}),player:p.id});
-      s.news.unshift({title:'자유계약 선수의 새 출발',text,type:'transfer',week:s.week});
     }
+    coverVacancies(s,squads,signedClubs);
     let offers = 0;
     for (const p of squads[0]) {
       if (p.contractOffer && (!outsideOffer(s,p))) delete p.contractOffer;
@@ -2055,6 +2203,8 @@
     const played = loanStat(s,p,'minutes');
     if (played >= loan.minutes) return;
     const penalty = round(loan.fee * loan.penaltyPercent / 100);
+    recordPlayerCost(p,p.club,'otherPaid',penalty);
+    recordPlayerCost(p,loan.owner,'otherReceived',penalty);
     spendTransferBudget(s,p.club,penalty);
     if(loan.owner===0)transact(s,penalty,`${p.name} 임대 출전 약속 위약금`);
     else receiveTransferIncome(s,loan.owner,penalty);
@@ -2092,6 +2242,15 @@
   function directorActivity(s,club){
     if(club.directorActivity?.season!==s.season||club.directorActivity.directorId!==club.directorId)club.directorActivity={season:s.season,directorId:club.directorId,...Object.fromEntries(DIRECTOR_METRICS.map(k=>[k,0]))};
     return club.directorActivity;
+  }
+  function domesticLowerSeller(s,buyer,seller) {
+    if (!buyer || !seller) return false;
+    const from=s.leagues[seller.league],to=s.leagues[buyer.league];
+    return from.flag===to.flag && from.tier>to.tier;
+  }
+  function countDomesticSearch(activity,key) {
+    const counts=activity.domesticSearch ||= {shortlisted:0,bids:0,signed:0};
+    counts[key]++;
   }
   function goldenGeneration(s,club,squad){
     const standard=Math.max(80,squad.reduce((n,p)=>n+ovr(p),0)/Math.max(1,squad.length)+8);
@@ -2156,7 +2315,7 @@
       if(assessed)club.directorPoorSeasons=met?0:club.directorPoorSeasons+1;
       const origin=LEAGUES[club.origin],established=origin.tier===1&&origin.teams.indexOf(club.name)<4;
       club.directorMidtableSeasons=established&&s.leagues[club.league].tier===1&&rank>Math.ceil(n*.35)&&rank<=n-band?club.directorMidtableSeasons+1:0;
-      const row={club:club.id,season:s.season,directorId:d.id,investment:d.investment,football:d.football,objective:club.objective,rank,expectedRank:expected.get(club.id),leagueSize:n,targetMet:met,tier:s.leagues[club.league].tier,cash:cap.budget,baseBudget:cap.baseBudget,...Object.fromEntries(DIRECTOR_METRICS.map(k=>[k,round(a[k])]))};
+      const row={club:club.id,season:s.season,directorId:d.id,investment:d.investment,football:d.football,objective:club.objective,rank,expectedRank:expected.get(club.id),leagueSize:n,targetMet:met,tier:s.leagues[club.league].tier,cash:cap.budget,baseBudget:cap.baseBudget,...Object.fromEntries(DIRECTOR_METRICS.map(k=>[k,round(a[k])])),...(a.domesticSearch?{domesticSearch:{...a.domesticSearch}}:{})};
       row.assessed=assessed;
       row.lowBudget=cap.budget<cap.baseBudget*.5;
       if (club.objective==='develop' && tracked) row.development={...dev};
@@ -2235,14 +2394,16 @@
     return [...available,...fresh].map(coach=>{
       const style=coach.style;
       const tactics={...club.tactics,...AI_STYLES[style],preset:style}, pool=squad.slice(), slots=SLOTS[tactics.formation];
-      let fit=0;
+      let fit=0, outOfPosition=0;
       for(const slot of slots){
         let best=-1,score=-Infinity;
         for(let i=0;i<pool.length;i++){
-          const current=tacticalValue(pool[i],slot,tactics)*suitability(pool[i],slot);
+          const availability=pool[i].injury>3?.85:1;
+          const current=tacticalValue(pool[i],slot,tactics)*suitability(pool[i],slot)*availability;
           if(current>score){best=i;score=current;}
         }
         if(best<0)break;
+        outOfPosition+=Number(detail(pool[best]).position!==slot);
         fit+=score;pool.splice(best,1);
       }
       const a=AI_STYLES[club.style],b=AI_STYLES[style];
@@ -2251,7 +2412,10 @@
       const experience=coach.career.reduce((n,job)=>n+(job.to??s.season)-job.from+1,0);
       const games=coach.career.reduce((n,job)=>n+job.played,0), points=coach.career.reduce((n,job)=>n+job.points,0);
       const record=games>=8?clamp((points/games-1.3)*2,-2,2):0;
-      return {...coach,fee,score:round(fit/11+(1-distance)*3+(style===club.style?1:0)-(style===club.coachStyle ? .75 : 0)+(coach.ability-65)*.08+Math.min(3,experience)*.25+record-fee/Math.max(1,capacity.baseBudget)*10)};
+      const prior=coach.id ? s.coachSeasons.filter(r=>r.coachId===coach.id && r.expectationSource==='opening' && r.played>=8).slice(-3) : [];
+      const performance=prior.length ? clamp(prior.reduce((n,r)=>n+(r.expectedRank-r.rank)/r.leagueSize,0)/prior.length*10,-3,3) : record;
+      const squadFit=round(fit/11), coverage=round(-outOfPosition*.65);
+      return {...coach,fee,squadFit,coverage,performance:round(performance),score:round(squadFit+coverage+(1-distance)*3+(style===club.style?1:0)+(coach.ability-65)*.08+Math.min(3,experience)*.25+performance-fee/Math.max(1,capacity.baseBudget)*10)};
     }).filter(c=>c.fee<=capacity.budget).sort((a,b)=>b.score-a.score||a.style.localeCompare(b.style,'ko'));
   }
   function nextSeason(s, report) {
@@ -2319,7 +2483,7 @@
       if(!chosen.id){chosen.id=s.coaches.length+1;s.coaches.push({id:chosen.id,name:chosen.name,style:chosen.style,ability:chosen.ability,career:[]});}
       const nextCoach=s.coaches[chosen.id-1];nextCoach.career.push({club:club.id,from:s.season,played:0,points:0,bestRank:null});
       spendTransferBudget(s,club.id,chosen.fee);
-      s.coachChanges.push({club:club.id,season:s.season,leagueSize:size,rank,expectedRank,previousCoach:previousCoach.id,newCoach:nextCoach.id,fee:chosen.fee,previousStyle,newStyle:chosen.style,clubStyle:club.style,directorId:club.directorId,reason:severe?'severe_underperformance':'consecutive_underperformance',squadOvr:round(top.reduce((n,p)=>n+ovr(p),0)/Math.max(1,top.length)),squadStats,candidates:candidates.slice(0,3).map(({name,style,ability,fee,score})=>({name,style,ability,fee,score}))});
+      s.coachChanges.push({club:club.id,season:s.season,leagueSize:size,rank,expectedRank,previousCoach:previousCoach.id,newCoach:nextCoach.id,fee:chosen.fee,previousStyle,newStyle:chosen.style,clubStyle:club.style,directorId:club.directorId,reason:severe?'severe_underperformance':'consecutive_underperformance',squadOvr:round(top.reduce((n,p)=>n+ovr(p),0)/Math.max(1,top.length)),squadStats,candidates:candidates.slice(0,3).map(({name,style,ability,fee,score,squadFit,coverage,performance})=>({name,style,ability,fee,score,squadFit,coverage,performance}))});
       club.coachId=nextCoach.id;club.coachStyle=chosen.style;
       club.coachSince = s.season;
       club.coachPoorSeasons = 0;
@@ -2881,12 +3045,39 @@
     s.news.unshift({title:approve?'은퇴 승인':'은퇴 유예',text,type:'club',week:s.week});
     return {ok:true,message:text};
   }
+  // Keep each continuing club on its own two-year cycle when regional groups change.
+  function scheduleFourthAcademies(s) {
+    for (const club of s.clubs) {
+      if (s.leagues[club.league].tier !== 4 || reserveName(club.name)) delete club.fourthYouthParity;
+    }
+    s.leagues.forEach((league, index) => {
+      if (league.tier !== 4) return;
+      const groups = leagueGroups(s,index).map(group => group.filter(c => !reserveName(c.name)));
+      const eligible = groups.flat(), counts = [0,0], limit = Math.ceil(eligible.length/2);
+      for (const club of eligible) if ([0,1].includes(club.fourthYouthParity)) counts[club.fourthYouthParity]++;
+      for (const group of groups) {
+        const local = [0,0];
+        for (const club of group) if ([0,1].includes(club.fourthYouthParity)) local[club.fourthYouthParity]++;
+        for (const club of group) {
+          if ([0,1].includes(club.fourthYouthParity)) continue;
+          const preferred = local[0] === local[1] ? Number(counts[1] < counts[0]) : Number(local[1] < local[0]);
+          const parity = counts[preferred] >= limit ? 1-preferred : preferred;
+          club.fourthYouthParity = parity;
+          counts[parity]++; local[parity]++;
+        }
+      }
+    });
+  }
   function addAcademyIntake(s,club,squad,academy,nextId,userNames) {
-    if (reserveName(club.name) || s.leagues[club.league].tier===4) return nextId;
-    for (let i=0;i<AI_ACADEMY_INTAKE;i++) {
-      const position=Object.keys(POSITIONS)[(club.id*2+(s.season-2026)*2+i)%10];
+    if (reserveName(club.name)) return nextId;
+    const fourth = s.leagues[club.league].tier === 4;
+    const count = fourth ? Number(club.fourthYouthParity === s.season%2) : AI_ACADEMY_INTAKE;
+    for (let i=0;i<count;i++) {
+      const rotation = fourth ? Math.floor((s.season-2026)/2) : (s.season-2026)*2;
+      const position=Object.keys(POSITIONS)[(club.id*2+rotation+i)%10];
       const p=youngPlayer(s,positionGroup(position),0,[...squad,...academy].map(q=>q.name),club.id,nextId++,position,userNames);
-      p.club=-2; p.academyClub=club.id; s.aiAcademy.push(p); academy.push(p);
+      p.club=-2; p.academyClub=club.id; p.academyOrigin={club:club.id,season:s.season,tier:s.leagues[club.league].tier,minutes:0};
+      s.aiAcademy.push(p); academy.push(p);
     }
     return nextId;
   }
@@ -2907,7 +3098,8 @@
       // Up to three prospects step up each season when there is room or they beat the weakest senior at their position.
       for (const p of academy.filter(p => p.age >= 17).sort((a,b) => outlook(b,weight)-outlook(a,weight) || a.id-b.id).slice(0, directorPolicy(s,c).academy)) {
         const weakest = squad.filter(q => !q.loan && q.pos === p.pos).sort((a,b) => outlook(a,weight)-outlook(b,weight))[0];
-        if (squad.length >= 22 && (!weakest || outlook(p,weight) <= outlook(weakest,weight))) continue;
+        const short=SLOTS[c.tactics.formation].filter(slot=>slot===p.position).length>squad.filter(q=>q.position===p.position && !q.loan).length;
+        if (squad.length >= 22 && (!weakest || outlook(p,weight)+(short?6:0) <= outlook(weakest,weight))) continue;
         p.club = c.id; delete p.academyClub; p.contract = Math.max(p.contract, s.season + 3); p.history ||= []; p.transferListed = false;
         promoted.push(p); squad.push(p); intake.add(p);
         if(directorOf(s,c))directorActivity(s,c).academyPromotions++;
@@ -2915,11 +3107,12 @@
       const waiting = academy.filter(p => p.club === -2);
       released.push(...waiting.sort((a,b) => outlook(a)-outlook(b) || b.id-a.id).slice(0, Math.max(0, waiting.length - AI_ACADEMY_LIMIT)));
       for (const p of squad.filter(p => p.age >= 35 && !p.loan).sort((a,b) => b.age-a.age)) {
-        if (squad.length <= 22 || squad.filter(q => q.pos === p.pos).length <= (p.pos === 'GK' ? 2 : 4)) continue;
+        if (squad.length <= 22 || !canRelease(s,p.id,squad) || squad.filter(q => q.pos === p.pos).length <= (p.pos === 'GK' ? 2 : 4)) continue;
         retired.add(p.id); squad.splice(squad.indexOf(p), 1);
       }
       while (squad.length > 22) {
-        const p = squad.filter(p => !p.loan && !intake.has(p) && squad.filter(q => q.pos === p.pos).length > (p.pos === 'GK' ? 2 : 4)).sort((a,b) => outlook(a)-outlook(b) || b.age-a.age)[0];
+        const candidates=squad.filter(p => !p.loan && !intake.has(p) && squad.filter(q => q.pos === p.pos).length > (p.pos === 'GK' ? 2 : 4)).sort((a,b) => outlook(a)-outlook(b) || b.age-a.age);
+        const p=candidates.find(q=>canRelease(s,q.id,squad)) || candidates[0];
         if (!p) break;
         movePlayer(s, p, -1); squad.splice(squad.indexOf(p), 1);
       }
@@ -2969,12 +3162,17 @@
     }
   }
   function youthIntake(s) {
-    if (reserveName(s.clubs[0].name) || s.leagues[0].tier === 4) return;
+    scheduleFourthAcademies(s);
+    const club = s.clubs[0];
+    if (reserveName(club.name)) return;
     const fresh = [];
-    const positions = ['GK', 'DF', 'MF', 'FW', 'MF'];
+    const fourth = s.leagues[club.league].tier === 4;
+    if (fourth && club.fourthYouthParity !== s.season%2) return;
+    const positions = fourth ? [positionGroup(Object.keys(POSITIONS)[Math.floor(rng(s)*Object.keys(POSITIONS).length)])] : ['GK', 'DF', 'MF', 'FW', 'MF'];
     for (let i = 0; i < positions.length; i++) {
       fresh.push(youngPlayer(s, positions[i], i, fresh.map(p => p.name)));
     }
+    for (const p of fresh) p.academyOrigin={club:0,season:s.season,tier:s.leagues[club.league].tier,minutes:0};
     s.academy.push(...fresh);
   }
   function promote(s, id) {
@@ -3013,14 +3211,14 @@
   }
   function demote(s, id) {
     const p=player(s,id);
-    if(s.pending||!p||p.club!==0||p.loan||p.age>23||reserveName(s.clubs[0].name)||s.leagues[0].tier===4||!canRelease(s,p.id))return {ok:false,message:'경기 종료 후 23세 이하 소유 선수만, 1군 최소 인원을 유지하며 유스로 보낼 수 있습니다.'};
+    if(s.pending||!p||p.club!==0||p.loan||p.age>23||reserveName(s.clubs[0].name)||!canRelease(s,p.id))return {ok:false,message:'경기 종료 후 23세 이하 소유 선수만, 1군 최소 인원을 유지하며 유스로 보낼 수 있습니다.'};
     discardAuction(s,p.id,'cancelled');s.incoming=s.incoming.filter(o=>o.player!==p.id);s.transferList=s.transferList.filter(id=>id!==p.id);
     p.club=-2; p.transferListed=false; s.players=s.players.filter(q=>q!==p); s.academy.push(p); s.scouting=s.scouting.filter(r=>r.player!==p.id); s.watch=s.watch.filter(id=>id!==p.id); indexes.delete(s); fixLineups(s);
     return {ok:true,message:`${p.name} 선수를 유소년 아카데미에 등록했습니다.`};
   }
   function joinYouthLeague(s) {
     if(s.pending)return {ok:false,message:'진행 중인 경기를 먼저 마쳐 주세요.'};
-    if(reserveName(s.clubs[0].name)||s.leagues[0].tier===4||s.youthLeague?.season===s.season)return {ok:false,message:'이번 시즌에는 유스리그에 새로 참가할 수 없습니다.'};
+    if(reserveName(s.clubs[0].name)||s.youthLeague?.season===s.season)return {ok:false,message:'이번 시즌에는 유스리그에 새로 참가할 수 없습니다.'};
     if(s.week>s.totalWeeks-14)return {ok:false,message:'시즌 종료까지 14주 이상 남아야 유스리그에 참가할 수 있습니다. 다음 시즌 초에 신청해 주세요.'};
     if(s.academy.filter(available).length<11)return {ok:false,message:`출전 가능한 유스 선수가 ${s.academy.filter(available).length}명입니다. 11명이 필요합니다.`};
     const flag=s.leagues[0].flag;
@@ -3101,6 +3299,7 @@
   }
   function applyContractRenewal(s,p,salary,endYear,promised) {
     const bonus = round(salary * (6 + (endYear - s.season) * 2));
+    recordPlayerCost(p,p.club,'otherPaid',bonus);
     p.salary = round(salary); p.contract = endYear; p.promised = promised; p.morale = clamp(p.morale + 12, 0, 100);
     delete p.contractOffer; p.renewedAt = marketTick(s);
     if (p.club === 0) transact(s,-bonus,`${p.name} 재계약 보너스`);
@@ -3127,13 +3326,19 @@
   }
   const upgradeCost = (s, group, key) => (s[group][key] + 1) ** 2 * (group === 'staff' ? 2 : key === 'stadium' ? 35 : key === 'recovery' ? 12 : 6);
   const facilityUpkeep = () => 0;
+  function facilityPriorities(s,club) {
+    const tier=s.leagues[club.league].tier, investment=directorOf(s,club)?.investment;
+    if (tier===4 && reserveName(club.name)) return ['stadium','training','recovery'];
+    if (investment==='winNow') return ['training','recovery','stadium','youth'];
+    if (investment==='youth' || tier<3) return ['youth','training','recovery','stadium'];
+    return tier===4 ? ['stadium','training','recovery','youth'] : ['stadium','youth','training','recovery'];
+  }
   function manageAIFacilities(s) {
     for (const club of s.clubs.slice(1)) {
       if (club.facilitySeason === s.season) continue;
       const facilities = clubFacilities(s, club.id), account = { facilities };
       const capacity=clubMarketFinances(s,club), tier=s.leagues[club.league].tier;
-      const investment=directorOf(s,club)?.investment;
-      for (const key of (investment==='winNow'?['training','recovery','stadium','youth']:investment==='youth'&&tier<4?['youth','training','recovery','stadium']:tier===4?['stadium','training','recovery']:tier===3?['stadium','youth','training','recovery']:['youth','training','recovery','stadium'])) {
+      for (const key of facilityPriorities(s,club)) {
         if (facilities[key] >= upgradeLimit('facilities', key)) continue;
         const cost = upgradeCost(account, 'facilities', key);
         if (cost > capacity.budget*(key==='stadium'&&tier>=3?.5:.25)) continue;
@@ -3144,7 +3349,7 @@
     }
   }
   function upgrade(s, group, key) {
-    if(group==='facilities'&&key==='youth'&&s.leagues[0].tier===4)return {ok:false,message:'4부 구단은 유소년 아카데미를 운영할 수 없습니다.'};
+    if(group==='facilities'&&key==='youth'&&s.leagues[0].tier===4&&reserveName(s.clubs[0].name))return {ok:false,message:'4부 2군 구단은 자체 아카데미를 운영하지 않습니다.'};
     if (!['staff', 'facilities'].includes(group) || !Object.hasOwn(s[group], key) || s[group][key] >= upgradeLimit(group, key) || s.pending) return { ok: false, message: '현재는 업그레이드할 수 없습니다.' };
     const cost = upgradeCost(s, group, key);
     if (s.budget < cost) return { ok: false, message: '구단 예산이 부족합니다.' };
@@ -3229,6 +3434,9 @@
   function validSave(s) {
     try {
       if(!validDirectors(s)||!validTransferAuctions(s))return false;
+      if(s.clubs.some(c=>c.fourthYouthParity!==undefined && ![0,1].includes(c.fourthYouthParity)))return false;
+      const tracking=s.costTrackingStart;
+      if(tracking!==undefined && (!tracking || !Number.isInteger(tracking.season) || tracking.season<2026 || tracking.season>s.season || !Number.isInteger(tracking.week) || tracking.week<0 || !Number.isInteger(tracking.summerWeek) || tracking.summerWeek<0))return false;
       if(s.clubs.some(c=>c.openingSeason!==undefined && (!Number.isInteger(c.openingSeason)||c.openingSeason>s.season||!Number.isInteger(c.openingExpectedRank)||c.openingExpectedRank<1||c.openingExpectedRank>s.clubs.length)))return false;
       if(s.clubs.some(c=>c.development!==undefined && (!c.development||['under23Minutes','growth','debuts','firstTeamMinutes'].some(k=>!Number.isSafeInteger(c.development[k])||c.development[k]<0))))return false;
       if(s?.coachPolicyVersion!==undefined&&![1,2].includes(s.coachPolicyVersion))return false;
@@ -3297,7 +3505,20 @@
       if (s.clubs.some(c=>c.tactics?.preset!==undefined&&!Object.hasOwn(AI_STYLES,c.tactics.preset))||s.tacticPlans?.some(p=>p?.tactics?.preset!==undefined&&!Object.hasOwn(AI_STYLES,p.tactics.preset)))return false;
       if (s.clubs.some(c => c.coachStyle !== undefined && !Object.hasOwn(AI_STYLES,c.coachStyle) || c.coachSince !== undefined && (!Number.isInteger(c.coachSince) || c.coachSince < 2026 || c.coachSince > s.season) || c.coachPoorSeasons !== undefined && (!Number.isInteger(c.coachPoorSeasons) || c.coachPoorSeasons < 0))) return false;
       if (s.players.some(p => p.history !== undefined && (!Array.isArray(p.history) || p.history.some(h => !h || ['season', 'clubGames', 'appearances', 'minutes', 'goals', 'assists', 'cleanSheets'].some(k => h[k] !== undefined && (!Number.isFinite(h[k]) || h[k] < 0)))))) return false;
-      const validPlayer = (p, academy = false) => Number.isInteger(p.id) && typeof p.name === 'string' && p.name.length < 100 && Number.isInteger(p.club) && p.club >= (academy ? -2 : -1) && p.club < s.clubs.length && ['GK', 'DF', 'MF', 'FW'].includes(p.pos) && ['age', 'atk', 'def', 'tech', 'pace', 'fitness', 'morale', 'injury', 'banned', 'yellows', 'goals', 'appearances', 'potential', 'contract', 'salary'].every(k => Number.isFinite(p[k]) && p[k] >= 0) && (!p.loan || (Number.isInteger(p.loan.owner) && p.loan.owner >= 0 && p.loan.owner < s.clubs.length));
+      const knownClub = id => Number.isInteger(id) && id>=0 && id<s.clubs.length;
+      const nonnegativeInteger = n => Number.isSafeInteger(n) && n>=0;
+      const validPlayerRecords = p => {
+        const origin=p.academyOrigin, spells=p.fourthRecruitments, costs=p.clubCosts;
+        if (origin!==undefined && (!origin || !knownClub(origin.club) || !Number.isInteger(origin.season) ||
+            origin.season<2026 || origin.season>s.season || ![1,2,3,4].includes(origin.tier) || !nonnegativeInteger(origin.minutes))) return false;
+        if (spells!==undefined && (!Array.isArray(spells) || !spells.every(r=>r && knownClub(r.club) &&
+            nonnegativeInteger(r.start) && nonnegativeInteger(r.minutes) && (r.end===undefined || nonnegativeInteger(r.end) && r.end>=r.start)))) return false;
+        if (costs===undefined) return true;
+        return costs && typeof costs==='object' && !Array.isArray(costs) && Object.entries(costs).every(([id,account])=>
+          String(Number(id))===id && knownClub(Number(id)) && account && typeof account==='object' && !Array.isArray(account) &&
+          Object.entries(account).every(([key,n])=>['wages','otherPaid','otherReceived'].includes(key) && Number.isFinite(n) && n>=0));
+      };
+      const validPlayer = (p, academy = false) => validPlayerRecords(p) && Number.isInteger(p.id) && typeof p.name === 'string' && p.name.length < 100 && Number.isInteger(p.club) && p.club >= (academy ? -2 : -1) && p.club < s.clubs.length && ['GK', 'DF', 'MF', 'FW'].includes(p.pos) && ['age', 'atk', 'def', 'tech', 'pace', 'fitness', 'morale', 'injury', 'banned', 'yellows', 'goals', 'appearances', 'potential', 'contract', 'salary'].every(k => Number.isFinite(p[k]) && p[k] >= 0) && (!p.loan || (Number.isInteger(p.loan.owner) && p.loan.owner >= 0 && p.loan.owner < s.clubs.length));
       if ([...s.players, ...s.academy, ...(s.retiredPlayers || [])].some(p => ['atk','def','tech','pace','potential'].some(k => p[k] > MAX_OVR) || p.attributes && !Object.keys(DETAILS).every(k => k === 'kicking' && p.attributes[k] === undefined || Number.isFinite(p.attributes[k]) && p.attributes[k] >= 1 && p.attributes[k] <= MAX_OVR))) return false;
       if (s.clubs.some(c => c.facilities !== undefined && (!c.facilities || !['training','youth','recovery','stadium'].every(k => Number.isInteger(c.facilities[k]) && c.facilities[k] >= (['training','youth'].includes(k) ? 1 : 0) && c.facilities[k] <= upgradeLimit('facilities', k))) || c.facilitySeason !== undefined && (!Number.isInteger(c.facilitySeason) || c.facilitySeason > s.season))) return false;
       if (s.retiredPlayers !== undefined && (!Array.isArray(s.retiredPlayers) || !s.retiredPlayers.every(p => validPlayer(p) && p.retired === true && p.club === -1 && !p.loan))) return false;
@@ -3351,6 +3572,7 @@
   }
   const api = { loanStat, MAX_OVR, upgradeLimit, clubFacilities, manageAIFacilities, clubMarketCapacity, commercialBonus, homeGate, cupNeutral, cupMatchIncome, weeklyIncome, weeklyWages, boardGrant, summerOpen, advanceSummerWeek, transferWindowLabel, loyalty, outsideOffer, loanOffers, loanOut, exerciseLoanOption, aiContractMarket, trainingCompensation, marketWage, contractDemand, seniorMinutes, prospectFactor, upgradeCost, facilityUpkeep, cupMatchPrize, cupWinnerPrize, defaultInstruction, tacticalPosition, setTarget, tacticPlan, DETAILS, POSITIONS, POSITION_GROUPS, SLOTS, INSTRUCTIONS, newGame, roster, ovr, value, wage, payroll, windowOpen, player, available, autoLineup, standings, leagueGroups, nextFixture, remainingLeagueGames, canRelease, setTactics, applyTacticPreset, setLineup, askingPrice, reserveName, reserveParent, deal, acceptOffer, toggleTransferList, getTransferOffers, sellPlayer, negotiateSale, contractTerminationPenalty, terminateContract, strength, startMatch, substitute, playWeek, nextSeason, validSave, importSave, promote, promoteReserve, demote, joinYouthLeague, renew, scout, upgrade, talk, groupTable, asianOrder, worldClubOrder, detail, upgradeSave, suitability, lineupScore, wageDemand, advanceMinute, setInstruction, matchPositions, autoWeek, filterPlayers, CLUBS, LEAGUES, FORMATIONS };
   api.resolveRetirement = resolveRetirement;
+  api.playerFinances = playerFinances;
   Object.assign(api,{leagueMarketLevel,auctionValuation,auctionOf,auctionAvailable,auctionPlan,startTransferAuction,advanceTransferAuction,withdrawTransferBid,transferLocked,INVESTMENT_STYLES,DIRECTOR_REASONS,directorOf,directorPolicy,directorSituation,directorRecruitment});
   api.corePlayers = corePlayers;
   api.agingLoss = agingLoss;
