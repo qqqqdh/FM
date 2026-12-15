@@ -32,7 +32,8 @@ func Select(t *rules.Tables, season int, c *model.Club, roster []*model.Player, 
 			available = append(available, p)
 		}
 	}
-	if c.ID == 0 && len(c.Lineup) == rules.Slots {
+	current, known := t.Formation(c.Tactics.Formation)
+	if known && c.ID == 0 && len(c.Lineup) == rules.Slots {
 		valid := true
 		for _, id := range c.Lineup {
 			if !slices.ContainsFunc(available, func(p *model.Player) bool { return p.ID == id }) {
@@ -76,7 +77,6 @@ func Select(t *rules.Tables, season int, c *model.Club, roster []*model.Player, 
 		})
 		ranked[pos] = ids
 	}
-	current, _ := t.Formation(c.Tactics.Formation)
 	bestScore := math.Inf(-1)
 	var best Selection
 	used := make([]bool, len(players))
@@ -108,10 +108,14 @@ func Select(t *rules.Tables, season int, c *model.Club, roster []*model.Player, 
 			best, bestScore = result, score
 		}
 	}
-	try(t.Formations[current])
-	if c.ID != 0 && compareFormations {
+	if known {
+		try(t.Formations[current])
+	}
+	// Saves and tactics are validated at entry. If a caller passes an
+	// unknown formation, rebuild the XI using the best valid formation.
+	if !known || c.ID != 0 && compareFormations {
 		for i, f := range t.Formations {
-			if i != current {
+			if !known || i != current {
 				try(f)
 			}
 		}

@@ -55,6 +55,7 @@ type Engine struct {
 	market    *market
 	s         *model.Career
 	t         *rules.Tables
+	intake    *intakeTables
 	squads    [][]*model.Player
 	players   map[int]*model.Player
 	workers   int
@@ -65,7 +66,14 @@ type Engine struct {
 }
 
 func New(s *model.Career, workers int) (*Engine, error) {
-	t := rules.Load()
+	t, err := rules.Load()
+	if err != nil {
+		return nil, err
+	}
+	intake, err := intakeRules()
+	if err != nil {
+		return nil, err
+	}
 	if s.Books != nil {
 		// Legacy projections have no agreed wage. Freeze it once on import.
 		for i := range s.Players {
@@ -87,7 +95,7 @@ func New(s *model.Career, workers int) (*Engine, error) {
 	if u := s.UserCup; u.Tactics.Formation != "" && (u.PlanID < 0 || u.PlanID >= len(s.Plans)) {
 		return nil, fmt.Errorf("invalid user cup plan")
 	}
-	e := &Engine{s: s, t: t, workers: max(1, workers), squads: make([][]*model.Player, len(s.Clubs)), players: map[int]*model.Player{}}
+	e := &Engine{s: s, t: t, intake: intake, workers: max(1, workers), squads: make([][]*model.Player, len(s.Clubs)), players: map[int]*model.Player{}}
 	for i := range s.Players {
 		p := &s.Players[i]
 		if e.players[p.ID] != nil {
@@ -404,7 +412,10 @@ func (e *Engine) Start() error {
 			cal[i] = []competition.Game{}
 		}
 	}
-	data, _ := json.Marshal(cal)
+	data, err := json.Marshal(cal)
+	if err != nil {
+		return fmt.Errorf("encode season calendar: %w", err)
+	}
 	row.ScheduleSHA = fmt.Sprintf("%x", sha256.Sum256(data))
 	var cups []*competition.Cup
 	draw := e.stream(e.tick(), 0)
@@ -662,7 +673,7 @@ func (e *Engine) Finish() (Summary, error) {
 			e.market.stats = MarketStats{}
 		}
 		if s.IntakeSeason > 0 && s.IntakeSeason < s.Season {
-			annualIntake(s)
+			e.annualIntake()
 			e.reindexIntake()
 		}
 		row.Financial = e.settlement()

@@ -43,7 +43,10 @@ func TestBirthdayOracle(t *testing.T) {
 	if expected.SaveSHA256 != s.SaveSHA256 {
 		t.Fatal("save hash mismatch")
 	}
-	tab := rules.Load()
+	tab, err := rules.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, group := range []string{"senior", "academy"} {
 		players := s.Players
 		if group == "academy" {
@@ -86,7 +89,10 @@ func TestRecoveryAndMinuteThreshold(t *testing.T) {
 	if p.Injury != 0 || p.Fitness != 57 {
 		t.Fatal(p)
 	}
-	tbs := rules.Load()
+	tbs, err := rules.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	p = model.Player{Age: 20, Pos: "MF", Position: "CM", Atk: 65, Def: 65, Pace: 65, Tech: 65, Potential: 100, Attributes: map[string]float64{}}
 	for _, pos := range tbs.Positions {
 		for _, v := range pos.Weights {

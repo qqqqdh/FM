@@ -388,6 +388,12 @@ func period(r *rand.Rand, tab *rules.Tables, res *Result, teams [2]Team, minutes
 	}
 }
 func subs(t *Team, tab *rules.Tables, lead, minute, limit int, live *Live, side int) {
+	fi, ok := tab.Formation(t.Club.Tactics.Formation)
+	if !ok {
+		// Never replace a player based on another formation's slots.
+		return
+	}
+	slots := tab.Formations[fi].Slots
 	used := map[int]bool{}
 	for _, p := range t.XI {
 		used[p.ID] = true
@@ -396,8 +402,6 @@ func subs(t *Team, tab *rules.Tables, lead, minute, limit int, live *Live, side 
 	for _, p := range t.Squad {
 		scores[p.ID] = tab.Scores(p, nil)
 	}
-	fi, _ := tab.Formation(t.Club.Tactics.Formation)
-	slots := tab.Formations[fi].Slots
 	var replaced [11]bool
 	if live != nil {
 		for _, id := range live.Removed[side] {

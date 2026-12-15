@@ -10,8 +10,7 @@ import (
 
 // Recompute recurring receipts from the selected roster instead of reusing
 // the template's commercial and wage data when the season or team changes.
-func receipts(c *model.Career, old *legacyFile) error {
-	tab := rules.Load()
+func receipts(c *model.Career, old *legacyFile, tab *rules.Tables) error {
 	for i := range c.Players {
 		p := &c.Players[i]
 		if r := p.Registration; r.Squad == model.Youth && r.CallupWage == 0 {

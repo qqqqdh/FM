@@ -33,9 +33,19 @@ type Runtime struct {
 	Promoted                 map[int]bool
 }
 
-func (e *Engine) Snapshot() Runtime {
+func (e *Engine) Snapshot() (Runtime, error) {
 	y, m := e.active, e.market
-	data, _ := e.outcomes.(encoding.BinaryMarshaler).MarshalBinary()
+	h, ok := e.outcomes.(encoding.BinaryMarshaler)
+	if !ok || y == nil || m == nil {
+		return Runtime{}, fmt.Errorf("engine not ready for snapshot")
+	}
+	data, err := h.MarshalBinary()
+	if err != nil {
+		return Runtime{}, fmt.Errorf("save match hash: %w", err)
+	}
+	if len(data) == 0 {
+		return Runtime{}, fmt.Errorf("empty match hash")
+	}
 	r := Runtime{Previous: y.previous, Week: y.week, Slot: y.slot, Next: e.next, Qualification: e.q, Calendar: y.cal, Cups: y.cups, Row: y.row, Counts: y.counts, Hash: data, Live: y.live, Stats: m.stats, Initial: m.initial, Queue: m.queue, Replies: m.replies, Loans: m.loans, Promoted: m.promoted}
 	for k := range m.seen {
 		r.Seen = append(r.Seen, k)
@@ -46,7 +56,7 @@ func (e *Engine) Snapshot() Runtime {
 			r.Approved = append(r.Approved, o.d)
 		}
 	}
-	return r
+	return r, nil
 }
 
 // Restore starts from a validated career and a prepared engine. Legacy
@@ -110,8 +120,12 @@ func (e *Engine) Restore(r Runtime) error {
 		}
 		return nil
 	}
-	if err := e.outcomes.(encoding.BinaryUnmarshaler).UnmarshalBinary(r.Hash); err != nil {
-		return err
+	h, ok := e.outcomes.(encoding.BinaryUnmarshaler)
+	if !ok {
+		return fmt.Errorf("engine cannot restore match hash")
+	}
+	if err := h.UnmarshalBinary(r.Hash); err != nil {
+		return fmt.Errorf("restore match hash: %w", err)
 	}
 	if len(r.Initial) != len(s.Clubs) || r.Row.Season != s.Season {
 		return fmt.Errorf("invalid season snapshot")
@@ -145,6 +159,14 @@ func (e *Engine) Player(id int) *model.Player                   { return e.playe
 func (e *Engine) Rating(p *model.Player) int                    { return e.t.OVR(p) }
 func (e *Engine) Price(p *model.Player, known bool) model.Money { return price(p, e.t.OVR(p), known) }
 func (e *Engine) Queue() []model.Deal                           { return e.market.queue }
+
+func (e *Engine) YouthMinutesGrowth(p *model.Player, minutes, played int) {
+	old := p.LeagueStats.Minutes
+	p.LeagueStats.Minutes = minutes
+	squad.MinutesGrowth(e.t, p, minutes-played)
+	p.LeagueStats.Minutes = old
+}
+
 func (e *Engine) SelectXI() {
 	c := &e.s.Clubs[0]
 	c.Lineup = nil
@@ -208,7 +230,20 @@ func (e *Engine) SetOrder(slot int, o model.Order) error {
 	return nil
 }
 
-func (e *Engine) ReplacePlan(p model.Plan) { e.storePlan(p); e.SelectXI() }
+func (e *Engine) ReplacePlan(t model.Tactics, p model.Plan) error {
+	if _, ok := e.t.Formation(t.Formation); !ok {
+		return fmt.Errorf("알 수 없는 포메이션 %q", t.Formation)
+	}
+	for _, f := range e.t.Formations {
+		if _, ok := p.Formations[f.Name]; !ok {
+			return fmt.Errorf("전술에 %s 포메이션이 없습니다", f.Name)
+		}
+	}
+	e.s.Clubs[0].Tactics = t
+	e.storePlan(p)
+	e.SelectXI()
+	return nil
+}
 func (e *Engine) Preset(t model.Tactics) error {
 	c := &e.s.Clubs[0]
 	if _, ok := e.t.Formation(t.Formation); !ok || e.Current() != nil {
@@ -220,7 +255,5 @@ func (e *Engine) Preset(t model.Tactics) error {
 			return err
 		}
 	}
-	c.Tactics = t
-	e.ReplacePlan(m.UpdatedPlan())
-	return nil
+	return e.ReplacePlan(t, m.UpdatedPlan())
 }

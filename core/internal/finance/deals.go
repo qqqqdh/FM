@@ -82,7 +82,10 @@ func (x *Batch) departure(s *model.Career, t *rules.Tables, p *model.Player, tea
 	if c.ID == 0 || c.IsReserve {
 		return nil
 	}
-	f, _ := t.Formation(c.Tactics.Formation)
+	f, ok := t.Formation(c.Tactics.Formation)
+	if !ok {
+		return fmt.Errorf("unknown formation %q for club %d", c.Tactics.Formation, c.ID)
+	}
 	needed := 0
 	for _, slot := range t.Formations[f].Slots {
 		if t.Positions[slot].Name == p.Position {

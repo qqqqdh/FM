@@ -62,7 +62,10 @@ func atomic(path string, v any, compress bool) error {
 	defer f.Close()
 	var w io.Writer = f
 	if compress {
-		z, _ := gzip.NewWriterLevel(f, gzip.BestSpeed)
+		z, err := gzip.NewWriterLevel(f, gzip.BestSpeed)
+		if err != nil {
+			return fmt.Errorf("저장 파일 압축 준비 실패: %w", err)
+		}
 		w = z
 	}
 	if err = json.NewEncoder(w).Encode(v); err != nil {
@@ -107,8 +110,12 @@ func read(path string, v any, compress bool) error {
 }
 func (s *Session) file(name string) string { return filepath.Join(s.Dir, name) }
 func (s *Session) Save() error {
+	snapshot, err := s.Engine.Snapshot()
+	if err != nil {
+		return err
+	}
 	doc := s.Doc
-	doc.Runtime = s.Engine.Snapshot()
+	doc.Runtime = snapshot
 	if err := atomic(s.file("career.gz"), doc, true); err != nil {
 		return err
 	}

@@ -5,8 +5,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"touchline/core/internal/model"
-	"touchline/core/internal/rules"
-	"touchline/core/internal/squad"
 )
 
 type Academy struct {
@@ -70,7 +68,6 @@ func (s *Session) youthRound() {
 		order[1] = last
 	}
 	rosters := s.trainees()
-	tab := rules.Load()
 	rng := rand.New(rand.NewPCG(c.Seed+uint64(c.Season), uint64(y.Round+1)))
 	power := map[int]float64{}
 	for _, id := range order {
@@ -128,10 +125,7 @@ func (s *Session) youthRound() {
 				if ga == 0 && p.Pos == "GK" {
 					v.CleanSheets++
 				}
-				old := p.LeagueStats.Minutes
-				p.LeagueStats.Minutes = v.Minutes
-				squad.MinutesGrowth(tab, p, v.Minutes-90)
-				p.LeagueStats.Minutes = old
+				e.YouthMinutesGrowth(p, v.Minutes, 90)
 			}
 			if len(ps) > 1 {
 				for range gf {

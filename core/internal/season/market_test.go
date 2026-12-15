@@ -10,7 +10,7 @@ import (
 
 func marketWorld(t *testing.T, workers int) *Engine {
 	t.Helper()
-	old, _ := smallWorld(workers)
+	old, _ := smallWorld(t, workers)
 	s := old.s
 	s.Books = &model.Books{Tick: s.Season * 52, Accounts: make([]model.Account, len(s.Clubs))}
 	for i := range s.Clubs {

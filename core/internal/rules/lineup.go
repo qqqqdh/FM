@@ -3,6 +3,7 @@ package rules
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"math"
 	"touchline/core/internal/model"
 )
@@ -35,39 +36,56 @@ type Tables struct {
 	formationIndex map[string]int
 }
 
-func Load() *Tables {
+func Load() (*Tables, error) {
+	t, err := parseTables(definitions)
+	if err != nil {
+		return nil, fmt.Errorf("lineup-0.3.25.json: %w", err)
+	}
+	return t, nil
+}
+
+func parseTables(raw []byte) (*Tables, error) {
 	var data struct {
 		Positions  []Position
 		Styles     map[string][]Term
 		Preferred  map[string]string
 		Formations []struct {
 			Name  string
-			Slots [Slots]string
+			Slots []string
 		}
 	}
-	if err := json.Unmarshal(definitions, &data); err != nil {
-		panic(err)
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
 	}
 	t := &Tables{Positions: data.Positions, Styles: data.Styles, Preferred: data.Preferred, positionIndex: map[string]int{}, formationIndex: map[string]int{}}
 	if len(t.Positions) != PositionCount {
-		panic("unexpected position count")
+		return nil, fmt.Errorf("expected %d positions, got %d", PositionCount, len(t.Positions))
 	}
 	for i, p := range t.Positions {
+		if p.Name == "" || t.HasPosition(p.Name) {
+			return nil, fmt.Errorf("empty or duplicate position %q", p.Name)
+		}
 		t.positionIndex[p.Name] = i
+	}
+	if len(data.Formations) == 0 {
+		return nil, fmt.Errorf("no formations")
 	}
 	for i, formation := range data.Formations {
 		f := Formation{Name: formation.Name}
+		if _, exists := t.Formation(f.Name); exists || f.Name == "" || len(formation.Slots) != Slots {
+			return nil, fmt.Errorf("invalid or duplicate formation %q", f.Name)
+		}
 		for j, slot := range formation.Slots {
 			pos, ok := t.positionIndex[slot]
 			if !ok {
-				panic("unknown slot: " + slot)
+				return nil, fmt.Errorf("unknown slot %q in formation %q", slot, f.Name)
 			}
 			f.Slots[j] = pos
 		}
 		t.Formations = append(t.Formations, f)
 		t.formationIndex[f.Name] = i
 	}
-	return t
+	return t, nil
 }
 
 func (t *Tables) Formation(name string) (int, bool) { i, ok := t.formationIndex[name]; return i, ok }

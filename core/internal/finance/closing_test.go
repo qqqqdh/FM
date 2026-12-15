@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"touchline/core/internal/model"
-	"touchline/core/internal/rules"
 )
 
 func TestAgreedWageSurvivesDevelopment(t *testing.T) {
@@ -16,7 +15,7 @@ func TestAgreedWageSurvivesDevelopment(t *testing.T) {
 		t.Fatal("charged before call-up")
 	}
 	p.Attributes = map[string]float64{}
-	tab := rules.Load()
+	tab := ruleTables(t)
 	for _, pos := range tab.Positions {
 		for _, term := range pos.Weights {
 			p.Attributes[term.Attribute] = 98

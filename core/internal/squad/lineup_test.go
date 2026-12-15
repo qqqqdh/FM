@@ -9,7 +9,10 @@ import (
 )
 
 func TestRosterOrderUserSelectionAndWorkers(t *testing.T) {
-	r := rules.Load()
+	r, err := rules.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := model.Career{Season: 2031}
 	for c := 0; c < 10; c++ {
 		club := model.Club{ID: c, Tactics: model.Tactics{Formation: "4-4-2", Passing: 1}}
@@ -46,6 +49,15 @@ func TestRosterOrderUserSelectionAndWorkers(t *testing.T) {
 	s.Players[1].Banned = 1
 	if SelectAll(r, &s, 1)[0].Lineup[0] != 20 {
 		t.Fatal("invalid manual selection should be replaced")
+	}
+	s.Players[1].Banned = 0
+	s.Clubs[0].Tactics.Formation = "missing"
+	if Validate(r, &s) == nil {
+		t.Fatal("unknown saved formation accepted")
+	}
+	repaired := SelectAll(r, &s, 1)[0]
+	if _, ok := r.Formation(repaired.Formation); !ok || repaired.Lineup[0] != 20 {
+		t.Fatal("unknown formation reused for the manual XI")
 	}
 }
 

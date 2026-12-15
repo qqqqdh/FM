@@ -109,7 +109,10 @@ func newWorld(chosen, seed int) (Document, error) {
 		acc[k].Opening = acc[k].Grant
 	}
 	rng := rand.New(rand.NewPCG(c.Seed, 2026))
-	tab := rules.Load()
+	tab, err := rules.Load()
+	if err != nil {
+		return d, err
+	}
 	var roster []*model.Player
 	for i := range c.Players {
 		p := &c.Players[i]
@@ -148,6 +151,8 @@ func newWorld(chosen, seed int) (Document, error) {
 	c.OpeningCups = nil
 	d.Calendar = nil
 	c.Clubs[0].YouthLevel = d.Upgrades["youth"]
-	season.OpeningIntake(c, k)
-	return d, receipts(c, nil)
+	if err := season.OpeningIntake(c, k, tab); err != nil {
+		return d, err
+	}
+	return d, receipts(c, nil, tab)
 }

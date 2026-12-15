@@ -54,7 +54,10 @@ func run() error {
 	if err = json.NewDecoder(file).Decode(&career); err != nil {
 		return err
 	}
-	tables := rules.Load()
+	tables, err := rules.Load()
+	if err != nil {
+		return err
+	}
 	if err = squad.Validate(tables, &career); err != nil {
 		return err
 	}

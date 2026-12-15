@@ -232,9 +232,10 @@ func (s *Session) apply(r Request, progress func(int)) error {
 			if slot == nil {
 				return invalid
 			}
-			user.Tactics = slot.Tactics
+			if err := e.ReplacePlan(slot.Tactics, slot.Plan); err != nil {
+				return err
+			}
 			c.Roles = slices.Clone(slot.Roles)
-			e.ReplacePlan(slot.Plan)
 		default:
 			return invalid
 		}

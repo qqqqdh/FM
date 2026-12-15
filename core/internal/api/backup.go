@@ -22,8 +22,12 @@ func (s *Session) export() error {
 	if s.Engine == nil {
 		return fmt.Errorf("커리어가 없습니다")
 	}
+	snapshot, err := s.Engine.Snapshot()
+	if err != nil {
+		return err
+	}
 	b := backup{"TLGO1", s.Doc, map[string][]byte{}}
-	b.State.Runtime = s.Engine.Snapshot()
+	b.State.Runtime = snapshot
 	for _, name := range append(append([]string{}, s.Doc.History...), s.Doc.Archives...) {
 		if !filepath.IsLocal(name) || filepath.Base(name) != name {
 			return fmt.Errorf("기록 경로 오류")

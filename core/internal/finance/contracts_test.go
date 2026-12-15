@@ -24,15 +24,30 @@ func career(n int) *model.Career {
 	return s
 }
 
+func ruleTables(t *testing.T) *rules.Tables {
+	t.Helper()
+	tab, err := rules.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tab
+}
+
 func apply(t *testing.T, s *model.Career, d model.Deal, ok bool) {
 	t.Helper()
-	before, _ := json.Marshal(s)
-	err := Commit(s, rules.Load(), &s.Players[d.Player], d)
+	before, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Commit(s, ruleTables(t), &s.Players[d.Player], d)
 	if (err == nil) != ok {
 		t.Fatalf("%+v: %v", d, err)
 	}
 	if !ok {
-		after, _ := json.Marshal(s)
+		after, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if string(before) != string(after) {
 			t.Fatal("rejection changed career")
 		}
@@ -41,6 +56,12 @@ func apply(t *testing.T, s *model.Career, d model.Deal, ok bool) {
 		t.Fatal(err)
 	}
 }
+func TestInvalidFormationRejectsDeparture(t *testing.T) {
+	s := career(20)
+	s.Clubs[1].Tactics.Formation = "missing"
+	apply(t, s, model.Deal{Kind: "release", Player: 20, From: 1, To: 1}, false)
+}
+
 func TestYouthContractAndReturn(t *testing.T) {
 	s := career(20)
 	p := &s.Players[60]
@@ -75,7 +96,7 @@ func TestReservedTransferRechecksCashAndResale(t *testing.T) {
 	p := &s.Players[0]
 	d := model.Deal{Kind: "transfer", From: 0, To: 1, Fee: 9999999, Youth: true}
 	for range 2 {
-		if err := Reserve(s, rules.Load(), p, d); err != nil {
+		if err := Reserve(s, ruleTables(t), p, d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,7 +139,7 @@ func TestLoansRelegationAndAgeOut(t *testing.T) {
 	s.Clubs[0].League = 1
 	s.Players[60].Age = 24
 	s.Players[1].Registration.Contract.EndSeason = s.Season
-	if err := Rollover(s, rules.Load(), []int{1, 2, 3}); err != nil {
+	if err := Rollover(s, ruleTables(t), []int{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
 	if p.Loan == nil || p.Registration.Contract.Wage != 7500 || p.Morale != 75 || p.Registration.Contract.EndSeason != 2030 {
@@ -130,7 +151,7 @@ func TestLoansRelegationAndAgeOut(t *testing.T) {
 		}
 	}
 	s.Season++
-	if err := Rollover(s, rules.Load(), []int{2, 2, 3}); err != nil {
+	if err := Rollover(s, ruleTables(t), []int{2, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
 	if p.Loan != nil || p.Club != 0 || p.Registration.Contract.Wage != 7500 {

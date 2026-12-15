@@ -2,6 +2,13 @@
 const path=require('node:path');
 const fs=require('node:fs');
 const {spawn}=require('node:child_process');
+function requestLimit(){
+  const raw=process.env.TOUCHLINE_MAX_REQUEST_BYTES||'1048576';
+  const bytes=Number(raw);
+  if(!/^[0-9]+$/.test(raw)||bytes<1024||bytes>16*1024*1024)
+    throw Error('TOUCHLINE_MAX_REQUEST_BYTES는 1024~16777216 사이의 바이트 수여야 합니다');
+  return bytes;
+}
 class Core {
   constructor(dir,notify=()=>{}) {
     this.dir=dir;
@@ -43,10 +50,11 @@ class Core {
     });
   }
   request(type,name,args={},revision=0){
-    if(!this.child)this.start();
+    if(!this.child)this.maxRequestBytes=requestLimit();
     const id=++this.id;
     const b=Buffer.from(JSON.stringify({id,type,name,args,revision}));
-    if(b.length>65536)throw Error('요청 크기 초과');
+    if(b.length>this.maxRequestBytes)throw Error(`요청 크기 초과 (${b.length}바이트, 최대 ${this.maxRequestBytes}바이트)`);
+    if(!this.child)this.start();
     const frame=Buffer.alloc(4+b.length);
     frame.writeUInt32LE(b.length);b.copy(frame,4);
     return new Promise((resolve,reject)=>{

@@ -85,7 +85,9 @@ const query=(name,args)=>page.evaluate(([n,a])=>window.touchline.query(n,a),[nam
  assert.equal(expected.data.live.Changes.length,1);
  await page.screenshot({path:path.join(root,'dist/go/live.png')});
  await app.close();app=null;
- await launch();await wait('[data-act="page:live"]');
+ await launch();
+ // Reopening loads the full career and replays the journal before showing the live match.
+ await page.locator('[data-act="page:live"]').first().waitFor({timeout:60000});
  assert.deepEqual((await query('live')).data.live,expected.data.live);
  console.log('live restart OK');
  await act('page:live');await wait('[data-act="minutes:90"]');await act('minutes:90');await act('match');await act('close');

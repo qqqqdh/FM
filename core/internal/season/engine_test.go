@@ -10,8 +10,12 @@ import (
 
 // A full in-process round exercises the same worker pool and single-writer
 // commit path as a world save. Cup rotation must preserve the user's league XI.
-func smallWorld(workers int) (*Engine, Summary) {
-	t := rules.Load()
+func smallWorld(tb *testing.T, workers int) (*Engine, Summary) {
+	tb.Helper()
+	t, err := rules.Load()
+	if err != nil {
+		tb.Fatal(err)
+	}
 	s := &model.Career{Seed: 42, Season: 2026, Leagues: []model.League{{Country: "test", Tier: 1}}}
 	plan := model.Plan{Formations: map[string][11]model.SlotPlan{}}
 	for _, f := range t.Formations {
@@ -54,21 +58,21 @@ func smallWorld(workers int) (*Engine, Summary) {
 	s.OpeningCups = []model.CupDraw{{ID: "cup", Kind: "domestic", Weeks: []int{3, 7}, Next: [][2]int{{0, 1}, {2, 3}}}}
 	e, err := New(s, workers)
 	if err != nil {
-		panic(err)
+		tb.Fatal(err)
 	}
 	row, err := e.Run()
 	if err != nil {
-		panic(err)
+		tb.Fatal(err)
 	}
 	return e, row
 }
 func TestWorkersSportsStateAndSeasonTransition(t *testing.T) {
-	first, one := smallWorld(1)
+	first, one := smallWorld(t, 1)
 	if one.Games != 12 || one.CupGames != 3 || one.Minutes != 12*1980 || first.s.Season != 2027 {
 		t.Fatal(one)
 	}
 	for _, workers := range []int{4, 8} {
-		e, row := smallWorld(workers)
+		e, row := smallWorld(t, workers)
 		if !reflect.DeepEqual(row, one) || !reflect.DeepEqual(e.s, first.s) {
 			t.Fatalf("%d workers diverged", workers)
 		}
@@ -86,7 +90,7 @@ func TestWorkersSportsStateAndSeasonTransition(t *testing.T) {
 	}
 }
 func TestCupRotationIsLocal(t *testing.T) {
-	e, _ := smallWorld(2)
+	e, _ := smallWorld(t, 2)
 	c := &e.s.Clubs[0]
 	before := append([]int(nil), c.Lineup...)
 	e.s.UserCup.Tactics.Press = 2

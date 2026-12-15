@@ -5,6 +5,8 @@ import (
 	"compress/gzip"
 	_ "embed"
 	"encoding/json"
+	"fmt"
+	"io"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -29,41 +31,75 @@ type intakeTables struct {
 	Aliases  map[string]string
 }
 
-var intakeRules = sync.OnceValue(func() *intakeTables {
-	z, err := gzip.NewReader(bytes.NewReader(intakeData))
+var intakeRules = sync.OnceValues(func() (*intakeTables, error) {
+	t, err := parseIntake(intakeData)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("intake.json.gz: %w", err)
+	}
+	return t, nil
+})
+
+func parseIntake(data []byte) (*intakeTables, error) {
+	z, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
 	}
 	defer z.Close()
-	var t intakeTables
-	if err = json.NewDecoder(z).Decode(&t); err != nil {
-		panic(err)
+	// Read through the footer so an invalid gzip checksum is reported too.
+	raw, err := io.ReadAll(z)
+	if err != nil {
+		return nil, err
 	}
-	return &t
-})
+	var t intakeTables
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return nil, err
+	}
+	if len(t.Keys) != 14 || t.Hash == "" || t.Opening == nil {
+		return nil, fmt.Errorf("invalid intake attributes or opening cohort")
+	}
+	if _, ok := t.Names["WEST"]; !ok {
+		return nil, fmt.Errorf("missing default name pool")
+	}
+	for key, pool := range t.Names {
+		if len(pool.First) == 0 || len(pool.Last) == 0 {
+			return nil, fmt.Errorf("empty name pool %q", key)
+		}
+	}
+	for _, key := range []string{"GK", "CB", "FB", "DM", "CM", "AM", "W", "ST"} {
+		if len(t.Profiles[key]) == 0 {
+			return nil, fmt.Errorf("missing intake profiles for %q", key)
+		}
+	}
+	return &t, nil
+}
 
 var userSlots = []string{"GK", "DF", "MF", "FW", "MF"}
 var positions = map[string][]string{"GK": {"GK"}, "DF": {"LB", "CB", "CB", "RB"}, "MF": {"DM", "CM", "AM", "CM"}, "FW": {"LW", "ST", "RW", "ST"}}
 var rotation = []string{"GK", "CB", "LB", "RB", "DM", "CM", "AM", "LW", "RW", "ST"}
 
 // OpeningIntake replaces the two affected template cohorts before the first save.
-func OpeningIntake(c *model.Career, former int) {
+func OpeningIntake(c *model.Career, former int, tab *rules.Tables) error {
+	data, err := intakeRules()
+	if err != nil {
+		return err
+	}
 	c.Players = slices.DeleteFunc(c.Players, func(p model.Player) bool {
 		r := p.Registration
 		return r.Squad == model.Youth && (r.Owner == 0 || r.Owner == former)
 	})
-	g := newIntake(c)
+	g := newIntake(c, tab, data)
 	g.add(0, userSlots)
 	if former != 0 {
 		g.addAI(former)
 	}
 	c.IntakeSeason = c.Season
+	return nil
 }
 
 // MigrateIntake counts the original intake, not today's roster. A sale,
 // release, loan or call-up must never earn another replacement.
 func (e *Engine) MigrateIntake() bool {
-	if !migrateIntake(e.s) {
+	if !e.migrateIntake() {
 		return false
 	}
 	e.reindexIntake()
@@ -78,23 +114,24 @@ func (e *Engine) reindexIntake() {
 	}
 	e.refresh()
 }
-func migrateIntake(c *model.Career) bool {
+func (e *Engine) migrateIntake() bool {
+	c := e.s
 	if c.IntakeSeason != 0 {
 		return false
 	}
 	c.IntakeSeason = c.Season
-	if c.SaveSHA256 != intakeRules().Hash {
+	if c.SaveSHA256 != e.intake.Hash {
 		return false
 	}
 	if c.Season > 2026 {
-		annualIntake(c)
+		e.annualIntake()
 		return true
 	}
 	if c.Clubs[0].IsReserve {
 		return false
 	}
 	missing := slices.Clone(userSlots)
-	for _, group := range intakeRules().Opening[c.Clubs[0].Name] {
+	for _, group := range e.intake.Opening[c.Clubs[0].Name] {
 		i := slices.Index(missing, group)
 		if i < 0 && len(missing) > 0 {
 			i = len(missing) - 1
@@ -106,12 +143,13 @@ func migrateIntake(c *model.Career) bool {
 	if len(missing) == 0 {
 		return false
 	}
-	newIntake(c).add(0, missing)
+	newIntake(c, e.t, e.intake).add(0, missing)
 	return true
 }
 
-func annualIntake(c *model.Career) {
-	g := newIntake(c)
+func (e *Engine) annualIntake() {
+	c := e.s
+	g := newIntake(c, e.t, e.intake)
 	g.add(0, userSlots)
 	for i := 1; i < len(c.Clubs); i++ {
 		g.addAI(i)
@@ -122,12 +160,13 @@ func annualIntake(c *model.Career) {
 type intake struct {
 	c    *model.Career
 	t    *rules.Tables
+	data *intakeTables
 	id   int
 	used map[string]bool
 }
 
-func newIntake(c *model.Career) *intake {
-	g := &intake{c: c, t: rules.Load(), used: map[string]bool{}}
+func newIntake(c *model.Career, tab *rules.Tables, data *intakeTables) *intake {
+	g := &intake{c: c, t: tab, data: data, used: map[string]bool{}}
 	for i := range c.Players {
 		p := &c.Players[i]
 		g.id = max(g.id, p.ID)
@@ -168,7 +207,7 @@ func (g *intake) add(id int, groups []string) {
 	}
 }
 func (g *intake) player(id int, group, pos string) {
-	c, t := g.c, intakeRules()
+	c, t := g.c, g.data
 	club := c.Clubs[id]
 	l := c.Leagues[club.League]
 	level := club.YouthLevel

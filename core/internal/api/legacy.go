@@ -269,7 +269,10 @@ func importWorld(path string) (Document, error) {
 	d.Approach = old.CupPlan.Approach
 	cupSetup(c, old.CupPlan.Rotation, d.Approach)
 	c.Players = nil
-	tab := rules.Load()
+	tab, err := rules.Load()
+	if err != nil {
+		return d, err
+	}
 	d.Legacy = map[int][]Performance{}
 	for _, group := range [][]legacyPlayer{old.Players, old.Academy, old.AIAcademy} {
 		for _, v := range group {
@@ -385,7 +388,7 @@ func importWorld(path string) (Document, error) {
 		}
 		d.Live = l
 	}
-	return d, receipts(c, &old)
+	return d, receipts(c, &old, tab)
 }
 
 func cupSetup(c *model.Career, rotation bool, approach string) {
