@@ -84,64 +84,237 @@ async function runBatch(restOnly = false) {
   }
 }
 
-let liveRunning=false, liveTimer=null, liveLast=0, liveFraction=0, liveSpeed=1, liveSlot=0;
-function pauseLive() { liveRunning=false; if(liveTimer) { clearInterval(liveTimer); liveTimer=null; } }
+// Presentation uses recorded minute events; sampling never consumes the match RNG.
+function liveShape(s, possession, ball, kickoff=false) {
+  const m=s.pending.half, clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const players=[m.h,m.a].flatMap(cid=>s.clubs[cid].lineup.map((id,slot)=>{
+    const role=G.SLOTS[s.clubs[cid].tactics.formation][slot], pos=G.tacticalPosition(s,cid,slot,cid===possession?'attack':'defend');
+    let x=cid===m.h?pos.x:100-pos.x, y=cid===m.h?pos.y:100-pos.y;
+    if(kickoff && slot!==0) x=cid===m.h?Math.min(47,x*.52+4):Math.max(53,100-((100-x)*.52+4));
+    else if(slot!==0) {x+=(ball.x-50)*.24;y+=(ball.y-50)*.16;}
+    else y=50+(ball.y-50)*.13;
+    return {id,cid,slot,role,x:clamp(x,4,96),y:clamp(y,6,94)};
+  }));
+  if(!kickoff) for(const cid of [m.h,m.a].filter(cid=>cid!==possession)) {
+    const near=players.filter(p=>p.cid===cid&&p.slot!==0).sort((a,b)=>Math.hypot(a.x-ball.x,a.y-ball.y)-Math.hypot(b.x-ball.x,b.y-ball.y)).slice(0,3);
+    near.forEach((p,i)=>{const press=(.16+s.clubs[cid].tactics.press*.12)/(1+i*.7);p.x=clamp(p.x+(ball.x-p.x)*press,4,96);p.y=clamp(p.y+(ball.y-p.y)*press,6,94);});
+  }
+  return players;
+}
+function initialLiveFrame(s) {
+  const m=s.pending.half, raw=m.lastAction, action=raw&&[m.h,m.a].includes(raw.club)?raw:null, restart=!s.pending.minute||action?.type==='goal';
+  const possession=action?.type==='goal'?(action.club===m.h?m.a:m.h):action?.club??m.h;
+  const players=liveShape(s,possession,{x:50,y:50},restart);
+  const carrier=players.find(p=>p.id===action?.receiver)||players.find(p=>p.id===action?.player)||players.find(p=>p.cid===possession&&p.role==='CM')||players[9];
+  return {players,ball:restart?{x:50,y:50}:{x:carrier.x+.7,y:carrier.y+2},possession,carrier:restart?null:carrier.id,score:[m.hg,m.ag],shots:m.shots.slice(),onTarget:(m.onTarget||[0,0]).slice(),xg:[m.homeXg,m.awayXg],goals:[],kind:restart?'kickoff':'control'};
+}
+function liveMoment(s) {
+  const m=s.pending.half;
+  return {score:[m.hg,m.ag],shots:m.shots.slice(),onTarget:(m.onTarget||[0,0]).slice(),xg:[m.homeXg,m.awayXg],stats:Object.fromEntries(Object.entries(m.playerStats||{}).map(([id,p])=>[id,{shots:p.shots,onTarget:p.onTarget,goals:p.goals}]))};
+}
+function buildLiveScene(s, previous, before) {
+  const m=s.pending.half, minute=s.pending.minute, action=[m.h,m.a].includes(m.lastAction?.club)?m.lastAction:null, segments=[];
+  let players=previous.players.map(p=>({...p})), ball={...previous.ball}, possession=previous.possession, carrier=previous.carrier;
+  const lineup=liveShape(s,action?.club??m.h,ball);
+  // Slot continuity also covers automatic substitutions without leaving an old player's dot behind.
+  players=lineup.map(p=>{const old=previous.players.find(q=>q.cid===p.cid&&q.slot===p.slot);return {...p,x:old?.x??p.x,y:old?.y??p.y};});
+  const find=id=>players.find(p=>p.id===id);
+  const nearest=cid=>players.filter(p=>p.cid===cid&&p.slot!==0).sort((a,b)=>Math.hypot(a.x-ball.x,a.y-ball.y)-Math.hypot(b.x-ball.x,b.y-ball.y))[0];
+  function add(kind,cid,target,actor=null,toPlayer=null,outcome=null) {
+    const from={...ball}, start=players.map(p=>({...p})), distance=Math.hypot(target.x-from.x,target.y-from.y);
+    let end=liveShape(s,cid,target,kind==='restart').map(p=>{
+      const old=find(p.id)||p, dx=p.x-old.x,dy=p.y-old.y,d=Math.hypot(dx,dy),limit=kind==='restart'?100:p.slot===0?3:14;
+      return {...p,x:old.x+dx*Math.min(1,limit/(d||1)),y:old.y+dy*Math.min(1,limit/(d||1))};
+    });
+    if(kind==='shot'&&outcome==='save'){const keeper=end.find(p=>p.cid!==cid&&p.slot===0);if(keeper){keeper.x=target.x-.7;keeper.y=target.y-2;}}
+    const receiver=end.find(p=>p.id===toPlayer);
+    if(receiver){const old=find(receiver.id),dx=target.x-.7-old.x,dy=target.y-2-old.y,d=Math.hypot(dx,dy),limit=kind==='carry'?10:14;receiver.x=old.x+dx*Math.min(1,limit/(d||1));receiver.y=old.y+dy*Math.min(1,limit/(d||1));target={x:receiver.x+.7,y:receiver.y+2};}
+    const weight=kind==='restart'?1.5:kind==='celebrate'?1:kind==='shot'?.65:Math.max(.55,distance/28);
+    segments.push({kind,cid,actor,toPlayer,outcome,from,to:{...target},start,end,weight});
+    players=end;ball={...target};possession=cid;carrier=toPlayer;
+  }
+  function connect(id,cid) {
+    const target=find(id);if(!target)return;
+    if(possession!==cid){const winner=nearest(cid);add('turnover',cid,{x:winner.x+.7,y:winner.y+2},winner.id,winner.id);}
+    let from=find(carrier)||nearest(cid);
+    if(carrier!==from.id)add('control',cid,{x:from.x+.7,y:from.y+2},from.id,from.id);
+    for(let hop=0;hop<2&&Math.hypot(from.x-target.x,from.y-target.y)>36;hop++){
+      const remaining=Math.hypot(from.x-target.x,from.y-target.y);
+      const next=players.filter(p=>p.cid===cid&&p.id!==from.id&&p.id!==id&&p.slot!==0&&Math.hypot(p.x-target.x,p.y-target.y)<remaining-6).sort((a,b)=>Math.abs(Math.hypot(a.x-from.x,a.y-from.y)-22)-Math.abs(Math.hypot(b.x-from.x,b.y-from.y)-22))[0];
+      if(!next)break;add('pass',cid,{x:next.x+.7,y:next.y+2},from.id,next.id);from=find(next.id);
+    }
+    if(from.id!==id){const q=find(id);add('pass',cid,{x:q.x+.7,y:q.y+2},from.id,id);}
+  }
+  const attempts=[];
+  for(const cid of [m.h,m.a])for(const id of s.clubs[cid].lineup){
+    const now=m.playerStats?.[id],old=before.stats[id]||{shots:0,onTarget:0,goals:0};if(!now)continue;
+    const shots=Math.max(0,now.shots-old.shots),onTarget=Math.max(0,now.onTarget-old.onTarget),goals=Math.max(0,now.goals-old.goals);
+    for(let i=0;i<shots;i++)attempts.push({cid,id,outcome:i<goals?'goal':i<onTarget?'save':'miss'});
+  }
+  if(!attempts.length&&['goal','shot'].includes(action?.type)&&find(action.player)?.cid===action.club){
+    const cid=action.club,side=cid===m.h?0:1;
+    attempts.push({cid,id:action.player,outcome:[m.hg,m.ag][side]>before.score[side]?'goal':(m.onTarget?.[side]||0)>before.onTarget[side]?'save':'miss'});
+  }
+  for(const shot of attempts) {
+    if(!find(shot.id))continue;
+    const event=shot.outcome==='goal'&&m.events.find(e=>e.minute===minute&&e.player===shot.id),assist=find(event?.assist);
+    if(assist&&assist.cid===shot.cid&&assist.id!==shot.id){
+      connect(assist.id,shot.cid);const target=find(shot.id);
+      add('pass',shot.cid,{x:target.x+.7,y:target.y+2},assist.id,shot.id);
+    }else connect(shot.id,shot.cid);
+    const shooter=find(shot.id),dir=shot.cid===m.h?1:-1;
+    const anchor=G.tacticalPosition(s,shot.cid,shooter.slot,'attack'),shotX=dir>0?anchor.x:100-anchor.x;
+    for(let run=0;run<4&&Math.abs(find(shot.id).x-shotX)>10;run++){
+      const runner=find(shot.id);add('carry',shot.cid,{x:shotX+.7,y:runner.y+2},shot.id,shot.id);
+    }
+    add('carry',shot.cid,{x:Math.max(8,Math.min(92,shooter.x+dir*5))+.7,y:shooter.y+2},shot.id,shot.id);
+    const keeper=players.find(p=>p.cid!==shot.cid&&p.slot===0);
+    const target=shot.outcome==='goal'?{x:dir>0?98:2,y:48+(shot.id%5)}:shot.outcome==='save'?{x:keeper.x+.7,y:keeper.y+2}:{x:dir>0?99:1,y:shot.id%2?32:68};
+    add('shot',shot.cid,target,shot.id,null,shot.outcome);
+    if(shot.outcome==='goal'){add('celebrate',shot.cid,target,shot.id);add('restart',keeper.cid,{x:50,y:50});}
+    else {const q=players.find(p=>p.id===keeper.id);add(shot.outcome==='save'?'keeper':'goalKick',keeper.cid,{x:q.x+.7,y:q.y+2},keeper.id,keeper.id);}
+  }
+  if(!attempts.length) {
+    const cid=action?.club??possession??m.h,candidate=find(action?.player),actor=candidate?.cid===cid?candidate:nearest(cid);
+    connect(actor.id,cid);
+    const receiver=find(action?.receiver);
+    if(action?.type==='pass'&&receiver&&receiver.cid===cid&&receiver.id!==actor.id)connect(receiver.id,cid);
+    const holder=find(carrier)||actor,dir=cid===m.h?1:-1;
+    add(action?.type==='carry'?'carry':'control',cid,{x:Math.max(7,Math.min(93,holder.x+dir*(action?.type==='carry'?7:2)))+.7,y:Math.max(7,Math.min(93,holder.y+(minute+holder.id)%5-2))+1},holder.id,holder.id);
+  }
+  const total=segments.reduce((sum,p)=>sum+p.weight,0);let time=0;
+  for(const p of segments){p.begin=time;p.endTime=time+=p.weight/total;}
+  return {minute,segments,before,after:{score:[m.hg,m.ag],shots:m.shots.slice(),onTarget:(m.onTarget||[0,0]).slice(),xg:[m.homeXg,m.awayXg]}};
+}
+function sampleLiveScene(scene,progress) {
+  const p=Math.max(0,Math.min(1,progress)),part=scene.segments.find(q=>p<q.endTime)||scene.segments.at(-1),t=Math.max(0,Math.min(1,(p-part.begin)/(part.endTime-part.begin))),ease=t*t*(3-2*t);
+  const players=part.end.map((q,i)=>({...q,x:part.start[i].x+(q.x-part.start[i].x)*ease,y:part.start[i].y+(q.y-part.start[i].y)*ease,moving:Math.hypot(q.x-part.start[i].x,q.y-part.start[i].y)>.3}));
+  let ball={x:part.from.x+(part.to.x-part.from.x)*t,y:part.from.y+(part.to.y-part.from.y)*t,height:['pass','shot'].includes(part.kind)?Math.sin(Math.PI*t)*Math.min(7,Math.hypot(part.to.x-part.from.x,part.to.y-part.from.y)*.1):0};
+  if(part.kind==='carry'&&part.toPlayer){const q=players.find(q=>q.id===part.toPlayer);ball={x:q.x+.7,y:q.y+2,height:0};}
+  const completed=scene.segments.filter(q=>q.kind==='shot'&&p>=q.endTime-1e-9),goals=completed.filter(q=>q.outcome==='goal');
+  const score=scene.before.score.slice(),shots=scene.before.shots.slice(),onTarget=scene.before.onTarget.slice();
+  for(const shot of completed){const side=shot.cid===scene.segments[0].start[0].cid?0:1;shots[side]++;if(shot.outcome!=='miss')onTarget[side]++;if(shot.outcome==='goal')score[side]++;}
+  if(p===1){score.splice(0,2,...scene.after.score);shots.splice(0,2,...scene.after.shots);onTarget.splice(0,2,...scene.after.onTarget);}
+  const count=scene.segments.filter(q=>q.kind==='shot').length,portion=count?completed.length/count:p;
+  return {players,ball,possession:part.cid,carrier:['control','carry','keeper'].includes(part.kind)?part.toPlayer:null,score,shots,onTarget,xg:scene.before.xg.map((v,i)=>v+(scene.after.xg[i]-v)*portion),goals,kind:part.kind,actor:part.actor,receiver:part.toPlayer,outcome:part.outcome,trail:['pass','shot'].includes(part.kind)?{from:part.from,to:part.to,opacity:1-t*.55}:null};
+}
+function livePitchLines() {
+  return '<svg class="live-field" viewBox="0 0 105 68" preserveAspectRatio="none" aria-hidden="true"><rect x="3" y="3" width="99" height="62"/><path d="M52.5 3V65M3 14H19.5V54H3M102 14H85.5V54H102M3 25H8.5V43H3M102 25H96.5V43H102"/><circle cx="52.5" cy="34" r="9.15"/><circle class="spot" cx="52.5" cy="34" r=".4"/><circle class="spot" cx="14" cy="34" r=".3"/><circle class="spot" cx="91" cy="34" r=".3"/><path d="M19.5 26.8A9.15 9.15 0 0 1 19.5 41.2M85.5 26.8A9.15 9.15 0 0 0 85.5 41.2"/><path class="net" d="M3 30.34H.8V37.66H3M102 30.34H104.2V37.66H102"/></svg><svg class="live-trail" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path id="live-trail-path"/></svg>';
+}
+let liveRunning=false, liveTimer=null, liveLast=0, liveFraction=1, liveSpeed=1, liveSlot=0, liveSequence=null, liveFrame=null, liveNodes=new Map(), livePaintKey='';
+function pauseLive() { liveRunning=false; if(liveTimer!==null) { cancelAnimationFrame(liveTimer); liveTimer=null; } }
 function openLive(autoplay = false) {
   if (!state.pending) return;
-  pauseLive(); liveFraction=0; G.upgradeSave(state);
+  pauseLive(); liveFraction=1; liveSequence=null; livePaintKey=""; G.upgradeSave(state); liveFrame=initialLiveFrame(state);
   const m=state.pending.half;
-  modal(`<div class="live-heading"><span class="eyebrow">2D TACTICAL MATCH · 감독 관전</span><h2>${esc(state.clubs[m.h].name)} <span id="live-score"></span> ${esc(state.clubs[m.a].name)}</h2><div class="live-toolbar"><b id="live-minute"></b><button class="primary" data-manager="live-toggle">재생</button><button class="secondary" data-manager="live-step">1분 진행</button><label>배속 <select id="live-speed">${selectOptions({1:'1× · 전후반 각각 5분',3:'3×',10:'10×'},liveSpeed)}</select></label><button class="secondary" data-manager="live-finish">남은 경기 자동 진행</button></div></div><div class="live-layout"><section><div class="live-pitch" id="live-pitch"><div class="live-center"></div><div class="live-box left"></div><div class="live-box right"></div>${G.matchPositions(state).map(q=>`<button class="live-player ${q.cid===0?'own':'opponent'}" data-live-player="${q.slot}" data-live-club="${q.cid}" data-player-dot="${q.id}" title="${esc(G.player(state,q.id).name)}"><b>${q.slot+1}</b><small>${esc(G.player(state,q.id).name)}</small></button>`).join('')}<span class="live-ball"></span></div><p class="muted">공격 방향: 홈 → / 원정 ← · 우리 선수 점을 눌러 개인 지시 · 선수 이동은 전술 위치를 보여주는 시뮬레이션입니다.</p><p id="live-action" role="status"></p><div id="live-summary"></div><div id="live-events" aria-live="polite"></div></section><aside class="live-instructions"><h3>경기 중 팀 지시</h3><div class="manager-filters">${[['mentality','성향',{'-1':'수비',0:'균형',1:'공격'}],['press','압박',{0:'낮게',1:'보통',2:'높게'}],['tempo','템포',{0:'느리게',1:'보통',2:'빠르게'}],['passing','패스',{0:'짧게',1:'혼합',2:'다이렉트'}],['line','수비 라인',{'-1':'낮게',0:'보통',1:'높게'}]].map(([k,n,o])=>`<label>${n}<select data-live-tactic="${k}">${selectOptions(o,me().tactics[k])}</select></label>`).join('')}</div><h3>선수별 움직임</h3><select id="live-slot">${me().lineup.map((id,i)=>`<option value="${i}" ${i===liveSlot?'selected':''}>${G.SLOTS[me().tactics.formation][i]} · ${esc(G.player(state,id).name)}</option>`).join('')}</select><div id="live-personal" class="manager-filters">${instructionFields(liveSlot)}${targetFields(liveSlot)}</div><h3>선수 교체 <small>${state.pending.substitutions}/5</small></h3><label>OUT<select id="live-out">${me().lineup.map(id=>`<option value="${id}">${esc(G.player(state,id).name)}</option>`).join('')}</select></label><label>IN<select id="live-in">${G.roster(state).filter(p=>G.available(p)&&!me().lineup.includes(p.id)&&!state.pending.removed.includes(p.id)).map(p=>`<option value="${p.id}">${esc(p.name)} · ${p.position} · ${p.fitness}%</option>`).join('')}</select></label><button class="secondary" data-manager="live-sub" ${state.pending.substitutions>=5?'disabled':''}>교체 지시</button><p class="muted">지시 변경은 이후 경기 계산에 반영됩니다. 창을 닫거나 다른 탭으로 이동하면 일시정지합니다.</p></aside></div>`, 'live-modal');
+  modal(`<div class="live-heading"><span class="eyebrow">2D TACTICAL MATCH · 감독 관전</span><div class="match-scoreboard"><div class="live-team" data-live-side="${m.h}">${badge(m.h)}<div><small>HOME</small><strong>${esc(state.clubs[m.h].name)}</strong></div></div><div class="live-scorebox"><span class="broadcast-label">MATCHDAY LIVE</span><h2 id="live-score"></h2><span id="live-state"></span></div><div class="live-team away" data-live-side="${m.a}"><div><small>AWAY</small><strong>${esc(state.clubs[m.a].name)}</strong></div>${badge(m.a)}</div></div><div class="live-toolbar"><b id="live-minute"></b><button class="primary" data-manager="live-toggle">재생</button><button class="secondary" data-manager="live-step">장면 넘기기</button><label>배속 <select id="live-speed">${selectOptions({1:'1× · 전후반 각각 5분',3:'3×',10:'10×'},liveSpeed)}</select></label><button class="secondary" data-manager="live-finish">남은 경기 자동 진행</button></div></div><div class="live-layout"><section><div class="live-pitch" id="live-pitch">${livePitchLines()}${initialLiveFrame(state).players.map(q=>`<button class="live-player ${q.cid===0?'own':'opponent'}" data-live-player="${q.slot}" data-live-club="${q.cid}" data-player-dot="${q.id}" title="${esc(G.player(state,q.id).name)}"><b>${q.slot+1}</b><small>${esc(G.player(state,q.id).name)}</small></button>`).join('')}<span class="live-ball" aria-hidden="true"></span><div class="live-goal-banner" id="live-goal-banner" hidden aria-hidden="true"><strong>GOAL</strong><span id="live-goal-name"></span></div></div><div class="live-legend"><span class="${m.h===0?'own':'opponent'}">${esc(state.clubs[m.h].name)} →</span><span>선수를 선택해 개인 지시</span><span class="${m.a===0?'own':'opponent'}">← ${esc(state.clubs[m.a].name)}</span></div><div class="live-progress"><i id="live-progress"></i></div><p id="live-action" role="status"></p><div id="live-summary"></div><div id="live-events" aria-live="polite"></div></section><aside class="live-instructions"><h3>경기 중 팀 지시</h3><div class="manager-filters">${[['mentality','성향',{'-1':'수비',0:'균형',1:'공격'}],['press','압박',{0:'낮게',1:'보통',2:'높게'}],['tempo','템포',{0:'느리게',1:'보통',2:'빠르게'}],['passing','패스',{0:'짧게',1:'혼합',2:'다이렉트'}],['line','수비 라인',{'-1':'낮게',0:'보통',1:'높게'}]].map(([k,n,o])=>`<label>${n}<select data-live-tactic="${k}">${selectOptions(o,me().tactics[k])}</select></label>`).join('')}</div><h3>선수별 움직임</h3><select id="live-slot">${me().lineup.map((id,i)=>`<option value="${i}" ${i===liveSlot?'selected':''}>${G.SLOTS[me().tactics.formation][i]} · ${esc(G.player(state,id).name)}</option>`).join('')}</select><div id="live-personal" class="manager-filters">${instructionFields(liveSlot)}${targetFields(liveSlot)}</div><h3>선수 교체 <small id="live-sub-count">${state.pending.substitutions}/5</small></h3><label>OUT<select id="live-out">${me().lineup.map(id=>`<option value="${id}">${esc(G.player(state,id).name)}</option>`).join('')}</select></label><label>IN<select id="live-in">${G.roster(state).filter(p=>G.available(p)&&!me().lineup.includes(p.id)&&!state.pending.removed.includes(p.id)).map(p=>`<option value="${p.id}">${esc(p.name)} · ${p.position} · ${p.fitness}%</option>`).join('')}</select></label><button class="secondary" data-manager="live-sub" ${state.pending.substitutions>=5?'disabled':''}>교체 지시</button><p class="muted">지시 변경은 이후 경기 계산에 반영됩니다. 창을 닫거나 다른 탭으로 이동하면 일시정지합니다.</p></aside></div>`, 'live-modal');
+  liveNodes=new Map([...document.querySelectorAll('#live-pitch .live-player')].map(el=>[el.dataset.liveClub+':'+el.dataset.livePlayer,el]));
   paintLive();
   if (autoplay && state.pending.minute !== 45) toggleLive();
 }
 function paintLive() {
   if (!state.pending || !$('#live-minute')) return;
   const m=state.pending.half, minute=state.pending.minute;
-  $('#live-score').textContent=`${m.hg} : ${m.ag}`;
-  $('#live-minute').textContent=`${minute}′ ${minute===45&&!liveRunning?'하프타임':liveRunning?'진행 중':'일시정지'}`;
-  $('[data-manager="live-toggle"]').textContent=liveRunning?'일시정지':minute===45?'후반전 시작':'재생';
-  const dots=G.matchPositions(state,minute+liveFraction);
-  dots.forEach(q=>{const el=$(`[data-player-dot="${q.id}"]`);if(el){el.style.left=q.x+'%';el.style.top=q.y+'%';}});
-  const action=m.lastAction, carrier=dots.find(p=>p.id===action?.player)||dots[0], receiver=dots.find(p=>p.id===action?.receiver);
-  if(carrier){const goal=['goal','shot'].includes(action?.type), target=goal?{x:action.club===m.h?99:1,y:50}:action?.type==='carry'?carrier:receiver||carrier;
-    $('.live-ball').style.left=(carrier.x+(target.x-carrier.x)*Math.min(1,liveFraction))+'%';$('.live-ball').style.top=(carrier.y+(target.y-carrier.y)*Math.min(1,liveFraction))+'%';}
-  if($('#live-action'))$('#live-action').textContent=action?G.player(state,action.player).name+' · '+({pass:'패스 연결',carry:'공을 몰고 전진',shot:'슈팅',goal:'득점'})[action.type]:'킥오프 준비';
-  $('#live-summary').textContent=`점유율 ${m.possession}% : ${100-m.possession}% · 슈팅 ${m.shots.join(' : ')} · 유효슈팅 ${(m.onTarget||[0,0]).join(' : ')} · xG ${m.homeXg.toFixed(2)} : ${m.awayXg.toFixed(2)}`;
-  $('#live-events').innerHTML=m.events.slice(-6).reverse().map(e=>`<p>${e.minute}′ ⚽ ${esc(e.name)}${e.assistName?' (도움 '+esc(e.assistName)+')':''} · ${esc(e.text)}</p>`).join('') || '<p class="muted">양 팀이 공간을 탐색하고 있습니다.</p>';
+  if(liveSequence?.minute!==minute){liveSequence=null;liveFraction=1;}
+  const frame=liveSequence?sampleLiveScene(liveSequence,liveFraction):initialLiveFrame(state);
+  liveFrame=frame;
+  const clock=Math.max(0,Math.min(90,liveSequence?minute-1+liveFraction:minute)),seconds=Math.floor(clock*60+1e-6);
+  const half=minute===45&&liveFraction>=1,finished=minute===90&&liveFraction>=1;
+  const text=(selector,value)=>{const el=$(selector);if(el&&el.textContent!==value)el.textContent=value;};
+  text('#live-score',frame.score.join(' : '));
+  text('#live-minute',String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0'));
+  text('#live-state',finished?'FULL TIME':half?'HALF TIME':(clock<45?'전반':'후반')+' · '+(liveRunning?'LIVE':'일시정지'));
+  text('[data-manager="live-toggle"]',liveRunning?'일시정지':half?'후반전 시작':finished?'결과 보기':'재생');
+  if($('#live-progress'))$('#live-progress').style.width=(clock/90*100)+'%';
+  frame.players.forEach(q=>{
+    const el=liveNodes.get(q.cid+':'+q.slot);if(!el)return;
+    if(el.dataset.playerDot!==String(q.id)){
+      el.dataset.playerDot=q.id;el.querySelector('small').textContent=G.player(state,q.id)?.name||'';
+    }
+    el.title=(G.player(state,q.id)?.name||'')+' · '+q.role;
+    el.setAttribute('aria-label',el.title);if(q.cid===0)el.setAttribute('aria-pressed',String(q.slot===liveSlot));
+    el.style.left=q.x+'%';el.style.top=q.y+'%';
+    el.classList.toggle('keeper',q.slot===0);el.classList.toggle('moving',!!q.moving&&liveRunning);
+    el.classList.toggle('has-ball',frame.carrier===q.id);el.classList.toggle('selected',q.cid===0&&q.slot===liveSlot);
+  });
+  const ball=$('#live-pitch .live-ball');
+  ball.style.left=frame.ball.x+'%';ball.style.top=frame.ball.y+'%';
+  ball.style.transform='translate(-50%,-50%) translateY('+(-frame.ball.height*1.3)+'px) scale('+(1+frame.ball.height*.05)+')';
+  const trail=$('#live-trail-path');
+  if(trail){trail.style.opacity=frame.trail?frame.trail.opacity:0;if(frame.trail)trail.setAttribute('d','M'+frame.trail.from.x+' '+frame.trail.from.y+' L'+frame.trail.to.x+' '+frame.trail.to.y);}
+  const goal=frame.kind==='celebrate'&&frame.goals.length>0;
+  if($('#live-goal-banner'))$('#live-goal-banner').hidden=!goal;
+  text('#live-goal-name',goal?(G.player(state,frame.actor)?.name||''):'');
+  const labels={kickoff:'킥오프',control:'볼 컨트롤',pass:'패스 연결',carry:'드리블 전진',turnover:'공수 전환',shot:'슈팅',celebrate:'득점',restart:'센터서클에서 재시작',keeper:'골키퍼 선방',goalKick:'골킥'};
+  const actor=G.player(state,frame.actor),receiver=G.player(state,frame.receiver);
+  text('#live-action',(actor?actor.name+(frame.kind==='pass'&&receiver?' → '+receiver.name:'')+' · ':'')+(labels[frame.kind]||'경기 진행'));
+  document.querySelectorAll('[data-live-side]').forEach(el=>el.classList.toggle('in-possession',Number(el.dataset.liveSide)===frame.possession));
+  const slotSelect=$('#live-slot'),lineupKey=me().lineup.join(',')+':'+state.pending.removed.join(',')+':'+me().tactics.formation;
+  if(slotSelect.dataset.lineup!==lineupKey){
+    slotSelect.dataset.lineup=lineupKey;
+    const fill=(selector,rows)=>{const el=$(selector),value=el.value;el.replaceChildren(...rows.map(([id,label])=>new Option(label,id)));if(rows.some(([id])=>String(id)===value))el.value=value;};
+    fill('#live-slot',me().lineup.map((id,i)=>[i,G.SLOTS[me().tactics.formation][i]+' · '+G.player(state,id).name]));
+    fill('#live-out',me().lineup.map(id=>[id,G.player(state,id).name]));
+    fill('#live-in',G.roster(state).filter(p=>G.available(p)&&!me().lineup.includes(p.id)&&!state.pending.removed.includes(p.id)).map(p=>[p.id,p.name+' · '+p.position+' · '+p.fitness+'%']));
+  }
+  const key=minute+':'+frame.score.join('-')+':'+frame.shots.join('-')+':'+state.pending.substitutions;
+  if(key!==livePaintKey){
+    livePaintKey=key;
+    $('#live-summary').innerHTML='<div><small>점유율</small><b>'+m.possession+' <em>:</em> '+(100-m.possession)+'<small>%</small></b></div><div><small>슈팅 / 유효슈팅</small><b>'+frame.shots[0]+' / '+frame.onTarget[0]+' <em>:</em> '+frame.shots[1]+' / '+frame.onTarget[1]+'</b></div><div><small>기대 득점 · xG</small><b>'+frame.xg[0].toFixed(2)+' <em>:</em> '+frame.xg[1].toFixed(2)+'</b></div>';
+    const revealed=new Map();frame.goals.forEach(q=>{const k=q.cid+':'+q.actor;revealed.set(k,(revealed.get(k)||0)+1);});
+    const events=m.events.filter(e=>{if(e.minute<minute||!liveSequence||liveFraction>=1)return true;const k=e.club+':'+e.player,n=revealed.get(k)||0;if(n){revealed.set(k,n-1);return true;}return false;});
+    $('#live-events').innerHTML=events.slice(-4).reverse().map(e=>'<p><b>'+e.minute+'′</b><span>'+esc(e.name)+(e.assistName?' <small>도움 '+esc(e.assistName)+'</small>':'')+'</span><small>'+esc(e.text)+'</small></p>').join('')||'<p class="muted">양 팀이 패스와 움직임으로 기회를 만들고 있습니다.</p>';
+    text('#live-sub-count',state.pending.substitutions+'/5');
+  }
+}
+function beginLiveMinute() {
+  if(!state.pending||state.pending.minute>=90)return false;
+  const previous=liveFrame||initialLiveFrame(state),before=liveMoment(state);
+  G.advanceMinute(state);liveSequence=buildLiveScene(state,previous,before);liveFraction=0;
+  if(state.pending.minute%5===0)save();
+  return true;
 }
 function completeLive() {
-  pauseLive(); const m=G.playWeek(state); save(); render(); matchReport(m);
+  if(!state.pending)return;
+  pauseLive();liveSequence=null;const m=G.playWeek(state);save();render();matchReport(m);
 }
 function stepLive() {
   if (!state.pending) return;
-  G.advanceMinute(state);
-  if(state.pending.minute===90) { completeLive(); return; }
-  if(state.pending.minute===45) pauseLive();
-  if(state.pending.minute%5===0) save();
-  paintLive();
+  if(!liveSequence||liveSequence.minute!==state.pending.minute||liveFraction>=1)beginLiveMinute();
+  liveFraction=1;paintLive();
+  if(state.pending.minute===90)completeLive();
 }
 function toggleLive() {
-  if(liveRunning) {pauseLive();save();paintLive();return;}
-  liveRunning=true; liveLast=performance.now();
-  liveTimer=setInterval(()=>{
-    if (!state.pending || !$('#modal').open || !$('#live-minute')) {pauseLive();return;}
-    const now=performance.now(); liveFraction+=Math.min(1000,now-liveLast)/1000*.15*liveSpeed; liveLast=now;
-    while(liveFraction>=1 && liveRunning) {liveFraction-=1;stepLive();}
-    paintLive();
-  },100);
-  paintLive();
+  if(liveRunning){pauseLive();save();paintLive();return;}
+  if(!state.pending)return;
+  if(state.pending.minute>=90&&liveFraction>=1){completeLive();return;}
+  if(!liveSequence||liveSequence.minute!==state.pending.minute||liveFraction>=1)beginLiveMinute();
+  liveRunning=true;liveLast=performance.now();
+  const tick=now=>{
+    if(!liveRunning)return;
+    if(!state.pending||!$('#modal').open||!$('#live-minute')){pauseLive();return;}
+    let progress=liveFraction+Math.min(.2,Math.max(0,(now-liveLast)/1000))*.15*liveSpeed;liveLast=now;
+    while(progress>=1){
+      liveFraction=1;paintLive();progress-=1;
+      if(state.pending.minute===90){completeLive();return;}
+      if(state.pending.minute===45){pauseLive();save();paintLive();return;}
+      if(!beginLiveMinute()){pauseLive();return;}
+    }
+    liveFraction=progress;paintLive();liveTimer=requestAnimationFrame(tick);
+  };
+  paintLive();liveTimer=requestAnimationFrame(tick);
 }
 document.addEventListener('click', async e=>{
   const b=e.target.closest('button'); if(!b || b.disabled) return;
   if(b.dataset.action==='batch') batchDialog();
   if(b.dataset.instructions!==undefined) instructionModal(Number(b.dataset.instructions));
   if(b.dataset.salaryCounter) $('#bid-salary').value=b.dataset.salaryCounter;
-  if(b.dataset.livePlayer!==undefined && b.dataset.liveClub==='0') { liveSlot=Number(b.dataset.livePlayer); $('#live-slot').value=liveSlot; $('#live-personal').innerHTML=instructionFields(liveSlot)+targetFields(liveSlot); }
+  if(b.dataset.livePlayer!==undefined && b.dataset.liveClub==='0') { liveSlot=Number(b.dataset.livePlayer); $('#live-slot').value=liveSlot; $('#live-personal').innerHTML=instructionFields(liveSlot)+targetFields(liveSlot); paintLive(); }
   if(b.dataset.manager==='clear-filters') {Object.assign(marketFilters,marketDefaults);marketPos='ALL';marketQuery='';marketLeague='ALL';watchOnly=false;render();}
   if(b.dataset.manager==='batch-start') await runBatch();
   if(b.dataset.manager==='batch-stop') {batchStop=true;b.disabled=true;b.textContent='현재 주 저장 후 중지…';}
   if(b.dataset.manager==='live-toggle') toggleLive();
-  if(b.dataset.manager==='live-step') {pauseLive();liveFraction=0;stepLive();save();}
+  if(b.dataset.manager==='live-step') {pauseLive();stepLive();save();}
   if(b.dataset.manager==='live-finish') completeLive();
   if(b.dataset.manager==='live-sub') {pauseLive();const r=G.substitute(state,Number($('#live-out').value),Number($('#live-in').value));if(r.ok){save();render();openLive();}toast(r.message);}
 });
@@ -151,7 +324,7 @@ document.addEventListener('change', e=>{
   if(el.dataset.instruction) {G.setInstruction(state,Number(el.dataset.instructionSlot),el.dataset.instruction,el.value);save();render();paintLive();}
   if(el.dataset.liveTactic) {G.setTactics(state,el.dataset.liveTactic,Number(el.value));save();render();paintLive();}
   if(el.id==='live-speed') liveSpeed=Number(el.value);
-  if(el.id==='live-slot') {liveSlot=Number(el.value);$('#live-personal').innerHTML=instructionFields(liveSlot)+targetFields(liveSlot);}
+  if(el.id==='live-slot') {liveSlot=Number(el.value);$('#live-personal').innerHTML=instructionFields(liveSlot)+targetFields(liveSlot);paintLive();}
 });
 document.addEventListener('click', e=>{if(batchRunning && e.target.closest('[data-action="close"]')){e.stopImmediatePropagation();batchStop=true;}},true);
 document.addEventListener('visibilitychange',()=>{if(document.hidden && liveRunning){pauseLive();save();paintLive();}});
