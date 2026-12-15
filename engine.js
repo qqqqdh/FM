@@ -1181,21 +1181,31 @@
   }
   function nextFixture(s) { return fixtureSlots(s.fixtures[s.week])[s.weekSlot||0]?.find(m => m.includes(0)); }
   function remainingLeagueGames(s) { return s.fixtures.slice(s.week).reduce((n,round)=>n+round.filter(pair=>pair.includes(0)).length,0)-fixtureSlots(s.fixtures[s.week]).slice(0,s.weekSlot||0).reduce((n,round)=>n+round.filter(pair=>pair.includes(0)).length,0); }
-  function canRelease(s, id, squad = null) {
-    const p = player(s, id);
-    if (!p) return p;
-    if (p.retired || p.loan) return false;
-    if (p.club === -1) return true;
+  function releaseBlock(s, p, squad) {
+    if (!p) return '선수 정보를 찾을 수 없습니다.';
+    if (p.retired) return '은퇴한 선수입니다.';
+    if (p.loan) return '임대 중인 선수입니다.';
+    if (p.club === -1) return '';
+    if (!s.clubs[p.club]) return '1군 미등록 선수입니다.';
     squad ||= roster(s, p.club);
-    if (squad.length <= 16 || squad.filter(x => x.pos === p.pos && available(x)).length <= (p.pos === 'GK' ? 1 : 3)) return false;
+    if (squad.length <= 16) return `매각 후 선수단 ${squad.length-1}명 · 최소 16명 필요`;
+    const groupMinimum=p.pos==='GK'?1:3;
+    const groupLeft=squad.filter(q=>q.id!==p.id && q.pos===p.pos && available(q)).length;
+    if (groupLeft<groupMinimum) return `매각 후 가용 ${p.pos} ${groupLeft}명 · 최소 ${groupMinimum}명 필요`;
     const club = s.clubs[p.club];
-    if (!club.id || reserveName(club.name)) return true;
+    if (!club.id || reserveName(club.name)) return '';
     const position = detail(p).position, slots = SLOTS[club.tactics.formation].filter(slot => slot === position).length;
-    if (!slots) return true;
-    const remaining = squad.filter(q => q !== p && detail(q).position === position);
-    // Matchday cover can include a loanee, but a loan ending at the next transition is not a permanent successor.
-    return remaining.filter(available).length >= slots
-      && remaining.filter(q => !q.loan).length >= (position === 'CB' || position === 'GK' ? slots+1 : slots);
+    if (!slots) return '';
+    const remaining = squad.filter(q => q.id !== p.id && detail(q).position === position);
+    const ready=remaining.filter(available).length;
+    if (ready<slots) return `매각 후 ${POSITIONS[position]} 선발 ${ready}/${slots}명`;
+    if (position==='CB') return '';
+    const owned=remaining.filter(q=>!q.loan).length, required=slots+Number(position==='GK');
+    if (owned<required) return `매각 후 비임대 ${POSITIONS[position]} ${owned}/${required}명`;
+    return '';
+  }
+  function canRelease(s, id, squad = null) {
+    return !releaseBlock(s, player(s,id), squad);
   }
   function fixLineups(s) {
     const squads = clubRosters(s);
@@ -1279,7 +1289,8 @@
     if (round(cash + (training?.fee || 0)) > auctionAvailable(s,0,id)) return { ok: false, message: '이적 예산이 부족합니다. 다른 입찰 예약금과 FA 보상금을 확인하세요.' };
     if ((loan && (swap || p.club === -1)) || (swap && p.club === -1)) return { ok: false, message: '임대 및 자유 계약에는 선수 교환을 사용할 수 없습니다.' };
     if (academy && (loan || swap || p.age > 23 || reserveName(s.clubs[0].name))) return {ok:false,message:'23세 이하 선수의 완전 이적만 유스로 바로 등록할 수 있습니다. 2군 구단은 자체 아카데미를 운영하지 않습니다.'};
-    if (!canRelease(s, p.id)) return { ok: false, message: '상대 구단이 해당 포지션의 선수 부족으로 판매를 거절했습니다.' };
+    const releaseReason=releaseBlock(s,p);
+    if (releaseReason) return {ok:false,message:releaseReason};
     if (swap && !canRelease(s, swap.id)) return { ok: false, message: '우리 팀의 최소 인원(17명)과 포지션별 선수 수를 유지해야 합니다.' };
     if (!swap && !academy && roster(s).length >= 25) return { ok: false, message: '최대 등록 인원은 25명입니다. 먼저 선수를 매각하세요.' };
     const credit = swap ? Math.floor(value(swap) * .85) : 0, required = loan ? Math.ceil(askingPrice(s, id) * .2) : p.club>0 ? auctionReserve(s,p) : 0;
@@ -1357,7 +1368,11 @@
     if(transferLocked(s,id))return {ok:false,message:transferLockedMessage};
     const old=auctionOf(s,id);if(old)return {ok:true,auction:old,message:'진행 중인 입찰입니다.'};
     const p=player(s,id);
-    if(s.pending||!windowOpen(s)||!p||p.club<0||p.loan||p.retired||!canRelease(s,p.id,auctionSquad(s,p.club)))return {ok:false,message:'현재 이 선수의 입찰을 열 수 없습니다.'};
+    if(s.pending)return {ok:false,message:'진행 중인 경기를 먼저 마쳐 주세요.'};
+    if(!windowOpen(s))return {ok:false,message:transferWindowLabel(s)};
+    if(p?.club===-1 && !p.retired)return {ok:false,message:'자유 계약 선수는 FA 협상으로 영입할 수 있습니다.'};
+    const blocked=releaseBlock(s,p,p?.club>=0?auctionSquad(s,p.club):null);
+    if(blocked)return {ok:false,message:blocked};
     s.transferAuctions ||= [];s.auctionHistory ||= [];s.auctionTick ??=0;
     const a={player:p.id,seller:p.club,season:s.season,created:s.auctionTick,round:1,reserve:auctionReserve(s,p),bids:[]};
     const source=s.leagues[s.clubs[p.club].league],candidates=new Set(primary?[primary]:[]);
@@ -3117,12 +3132,30 @@
     s.cupPlan.rotation = true;
     try { startMatch(s); if (s.pending) s.pending.auto = true; return playWeek(s); } finally { s.cupPlan.rotation = rotation; }
   }
+  // Take one snapshot of squads and market locks per list, including when filtering the entire world.
+  function marketAvailability(s) {
+    const squads=clubRosters(s), locked=lockedTransfers(s), auctions=new Set((s.transferAuctions||[]).map(a=>a.player));
+    return p=>{
+      if(p.retired)return {reason:'은퇴 선수'};
+      if(s.pending)return {reason:'경기 진행 중'};
+      if(p.loan)return {reason:'임대 중'};
+      if(p.club===-1)return locked.has(p.id)?{reason:'다음 시장부터 영입 가능'}:{label:'FA 협상'};
+      if(!windowOpen(s))return {reason:transferWindowLabel(s)};
+      if(p.club>0 && reserveParent(s,s.clubs[p.club])?.id===0)return {label:'리저브 선수 보기',internal:true};
+      if(p.club<=0)return {reason:'영입 대상 아님'};
+      if(auctions.has(p.id) && !locked.has(p.id))return {label:'입찰 보기'};
+      const reason=releaseBlock(s,p,squads[p.club]);
+      return reason?{reason}:{label:locked.has(p.id)?'임대 협상':'협상하기'};
+    };
+  }
   function filterPlayers(s, filters = {}) {
     const {position='ALL',foot='ALL',sort='ovr',stat='passing',minStat=0,maxPrice=Infinity,minOvr=0,minAge=0,maxAge=99,maxWage=Infinity,maxContract=99,minFitness=0,status='ALL',stat2='vision',minStat2=0}=filters;
     const prices = sort.startsWith('price') ? new Map() : null;
+    const availability = status==='transferable' ? marketAvailability(s) : null;
+    const negotiable = p => {const action=availability(p);return !action.reason && !action.internal;};
     const asking = p => { const price = askingPrice(s,p.id); if (prices) prices.set(p.id,price); return price; };
     const score=p=>prices?prices.get(p.id):sort==='stat'?detail(p).attributes[stat]||0:sort==='age'?p.age:sort==='wage'?wage(p):sort==='goals'?p.goals:sort==='assists'?p.leagueStats?.assists||0:sort==='fitness'?p.fitness:ovr(p);
-    return s.players.filter(p=>p.club!==0&&(position==='ALL'||detail(p).position===position||p.pos===position)&&(foot==='ALL'||detail(p).foot===foot)&&asking(p)<=maxPrice&&ovr(p)>=minOvr&&(detail(p).attributes[stat]||0)>=minStat&&(detail(p).attributes[stat2]||0)>=minStat2&&p.age>=minAge&&p.age<=maxAge&&wage(p)<=maxWage&&p.contract-s.season<=maxContract&&p.fitness>=minFitness&&(status==='ALL'||status==='fit'&&available(p)||status==='free'&&p.club===-1||status==='transferable'&&canRelease(s,p.id)))
+    return s.players.filter(p=>p.club!==0&&(position==='ALL'||detail(p).position===position||p.pos===position)&&(foot==='ALL'||detail(p).foot===foot)&&asking(p)<=maxPrice&&ovr(p)>=minOvr&&(detail(p).attributes[stat]||0)>=minStat&&(detail(p).attributes[stat2]||0)>=minStat2&&p.age>=minAge&&p.age<=maxAge&&wage(p)<=maxWage&&p.contract-s.season<=maxContract&&p.fitness>=minFitness&&(status==='ALL'||status==='fit'&&available(p)||status==='free'&&p.club===-1||status==='transferable'&&negotiable(p)))
       .sort((a,b)=>(score(a)-score(b))*(['priceAsc','age','wage'].includes(sort)?1:-1)||a.id-b.id);
   }
   function cupPairs(s, ids) {
@@ -4158,6 +4191,7 @@
   api.agingLoss = agingLoss;
   api.injuryDuration = injuryDuration;
   api.leaguePosition = leaguePosition;
+  api.marketAvailability = marketAvailability;
   api.clubRecords = clubRecords;
   api.rawOvr = rawOvr;
   api.seasonSteps = seasonSteps;
