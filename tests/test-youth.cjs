@@ -15,10 +15,13 @@ if (!process.argv[2]) {
   assert(s.academy.every(p => G.ovr(p) < starters.reduce((sum, n) => sum + n, 0) / starters.length));
   assert(s.academy.every(p => p.potential > G.ovr(p)));
   s.season = 2035; s.players.forEach(p => { p.age += 9; });
+  // This artificial time jump must advance seasonal staff records and discard pending 2026 auctions.
+  for(const c of s.clubs)if(c.directorActivity)c.directorActivity.season=s.season;
+  s.transferAuctions=[];
 }
 const squadSnapshot = () => JSON.stringify(G.roster(s).map(({retirementRequestSeason, ...p}) => p));
 const own = squadSnapshot(), budget = s.budget;
-const ids = new Set(s.players.map(p => p.id));
+const ids = new Set([...s.players,...(s.aiAcademy||[])].map(p => p.id));
 const u23 = c => / U-?23$/.test(c.name) || c.name.startsWith('용 ');
 const overageU23=s.players.filter(p=>p.club>0&&u23(s.clubs[p.club])&&p.age>23).length;
 G.upgradeSave(s);
@@ -28,9 +31,9 @@ assert.equal(s.budget, budget);
 const fresh = [...s.players, ...s.aiAcademy].filter(p => !ids.has(p.id));
 const reserves = s.clubs.slice(1).filter(c => G.reserveName(c.name));
 const regularFresh=fresh.filter(p=>!u23(s.clubs[p.joinedClub]));
-assert.equal(regularFresh.length, s.clubs.slice(1).filter(c => !G.reserveName(c.name) && s.leagues[c.league].tier !== 4).length * 2);
+assert.equal(regularFresh.length, s.clubs.slice(1).filter(c => !G.reserveName(c.name) && s.leagues[c.league].tier !== 4).length * 2 + s.clubs.slice(1).filter(c=>s.leagues[c.league].tier===4 && !G.reserveName(c.name)).length);
 assert.equal(fresh.length-regularFresh.length,overageU23,'overage U23 players get young replacements');
-assert(regularFresh.every(p => !reserves.some(c => c.id === p.joinedClub) && s.leagues[s.clubs[p.joinedClub].league].tier !== 4), 'reserve and fourth-tier clubs cannot generate annual youth');
+assert(regularFresh.every(p => !reserves.some(c => c.id === p.joinedClub)), 'reserve teams do not generate academy intakes');
 for (const position of Object.keys(G.POSITIONS)) assert(fresh.filter(p => p.position === position).length > 100, position);
 assert(regularFresh.every(p => p.age >= 16 && p.age <= 18) && fresh.every(p => p.age <= 23 && G.POSITION_GROUPS[p.pos].includes(p.position)));
 const snapshot = JSON.stringify(s);

@@ -15,7 +15,7 @@ function rules(){
   assert(!G.sellPlayer(s,p.id,poor.id,885).ok);assert.equal(JSON.stringify(s),before);
   assert(!G.negotiateSale(s,p.id,poor.id,985).ok);assert.equal(JSON.stringify(s),before);
   const offers=G.getTransferOffers(s,p.id);assert(offers.length>0&&offers.length<=3);
-  for(const offer of offers){assert.notEqual(offer.club,poor.id);assert(offer.cash<=G.clubMarketCapacity(s,s.clubs[offer.club]).budget);assert(offer.salary>=G.marketWage(p));assert(offer.reason.includes('RW'));}
+  for(const offer of offers){assert.notEqual(offer.club,poor.id);assert(offer.cash<=G.clubMarketCapacity(s,s.clubs[offer.club]).budget);assert.equal(offer.salary,G.wageDemand(s,p,offer.club).salary);assert(offer.reason.includes('RW'));}
   // A club with better players already covering the position has no reason to buy him.
   const crowded=copy(s),buyer=offers[0].club,peers=G.roster(crowded,buyer).filter(q=>q.pos==='FW').slice(0,2);
   peers.forEach(q=>{q.position='RW';setRating(G,q,95);});
@@ -43,7 +43,7 @@ function rules(){
 }
 async function ui(){
   const http=require('node:http'),path=require('node:path'),{chromium}=require('playwright');
-  const server=http.createServer((req,res)=>{const file=req.url==='/'?'index.html':req.url.slice(1);if(!['index.html','world.js','engine.js','manager.js','app.js','style.css'].includes(file))return res.writeHead(404).end();res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(__dirname,'..',file)));});
+  const server=http.createServer((req,res)=>{const file=req.url==='/'?'index.html':req.url.slice(1);if(!['index.html','world.js','engine.js','manager.js','career-storage.js','youth-office-actions.js','app.js','style.css'].includes(file))return res.writeHead(404).end();res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(__dirname,'..',file)));});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
   try{
     browser=await chromium.launch({headless:true,channel:'msedge'});const tab=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];tab.on('pageerror',e=>errors.push(e.message));

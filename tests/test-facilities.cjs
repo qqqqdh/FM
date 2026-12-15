@@ -4,12 +4,19 @@ const G = require('../engine.js');
 const { setRating } = require('./rating-helper.cjs');
 const copy = s => JSON.parse(JSON.stringify(s));
 const s = G.newGame(42);
+const openingIntake = [...s.academy, ...s.aiAcademy];
+const eliteProspects = openingIntake.filter(p => p.potential > 100);
+assert(eliteProspects.length > openingIntake.length * .01 && eliteProspects.length < openingIntake.length * .06);
+assert(eliteProspects.some(p => G.clubFacilities(s,p.academyClub ?? 0).youth <= 2));
+assert(eliteProspects.some(p => G.ovr(p) >= 80) && eliteProspects.some(p => G.ovr(p) < 65),
+  'the intake must include both immediately useful and raw high-ceiling prospects');
 s.budget = 10000;
 while (s.facilities.youth < 8) {
   const cost = G.upgradeCost(s, 'facilities', 'youth'), before = s.budget;
   assert(G.upgrade(s, 'facilities', 'youth').ok);
   assert.equal(s.budget, before-cost);
-  assert.equal(G.facilityUpkeep(s), 0);
+  const annual = Object.entries(s.facilities).reduce((sum,[key,level]) => sum + G.facilityUpkeep(level,key), 0);
+  assert.equal(G.facilityUpkeep(s), Math.round(annual / (s.totalWeeks + 4) * 100) / 100);
 }
 assert(!G.upgrade(s, 'facilities', 'youth').ok);
 const stadiumCost=G.upgradeCost(s,'facilities','stadium'),gate=G.homeGate(s);
@@ -57,7 +64,14 @@ const p = G.roster(s)[0];
 Object.assign(p, {age:20, potential:110, contract:2040});
 const topRating = setRating(G, p, 104);
 const topAttributes = {...p.attributes};
+const young = [G.roster(s)[1], s.academy[0], s.aiAcademy[0]];
+for (const q of young) Object.assign(q, {age:18, potential:105, contract:2040});
+const youngBefore = young.map(q => ({atk:q.atk, rating:G.ovr(q)}));
 s.week = s.totalWeeks; assert(G.nextSeason(s));
+for (const [i,q] of young.entries()) {
+  assert.equal(q.atk, youngBefore[i].atk + 3, 'first team and both academies develop teenage prospects with headroom');
+  assert(G.ovr(q) > youngBefore[i].rating && q.potential === 105);
+}
 assert(G.ovr(p) >= topRating && G.ovr(p) <= 107 && Object.keys(p.attributes).some(k=>p.attributes[k]>topAttributes[k]), 'the season bonus applies near the top and stays under the ceiling');
 assert(Object.values(p.attributes).every(n => n <= 110));
 const rookies = s.players.filter(p => p.id > G.CLUBS.length*22 && p.club > 0);

@@ -19,7 +19,7 @@ function snapshot() {
   const ovr = s.players.map(G.ovr), elite = s.players.filter(p => G.ovr(p) >= 85);
   const cash = {};
   for (const tier of [1, 2, 3, 4]) {
-    const ratios = s.clubs.filter(c => c.id && tierOf(c.id) === tier).map(c => { const cap = G.clubMarketCapacity(s, c); return cap.budget / Math.max(1, cap.baseBudget); });
+    const ratios = s.clubs.filter(c => c.id && tierOf(c.id) === tier).map(c => { const cap = G.clubMarketCapacity(s, c); return cap.budget / Math.max(1, cap.standardGrant ?? cap.baseBudget); });
     cash[tier] = +median(ratios).toFixed(2);
   }
   const moves = s.transfers.filter(lastSeason), fa = moves.filter(t => t.text.includes('FA 영입'));
@@ -31,7 +31,7 @@ function snapshot() {
     fee75to79: median(aiDeals.map(t => t.fee)), freeAgents: s.players.filter(p => p.club === -1).length,
     youthStarters: (lineups => +(lineups.filter(p => p?.youthProduct).length / Math.max(1, lineups.length) * 100).toFixed(1))(s.clubs.slice(1).flatMap(c => c.lineup.map(id => G.player(s, id)))),
     tiers: s.clubs.map(c => tierOf(c.id)),
-    leagueMarket: require('./league-market-report.cjs')(s),
+    leagueMarket: require('./league-market-report.cjs')(s,G),
   };
   rows.push(row);
   const { tiers, leagueMarket, ...shown } = row;

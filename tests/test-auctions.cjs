@@ -3,7 +3,8 @@ const assert=require('node:assert/strict'),G=require('../engine.js'),{setRating}
 const base=G.newGame(42),copy=()=>structuredClone(base);
 function target(s){
   const seller=s.clubs.find(c=>c.name==='뉴캐슬'),p=G.roster(s,seller.id).find(p=>p.pos==='FW'&&G.canRelease(s,p.id));
-  Object.assign(p,{age:20,potential:90,transferListed:true,salary:.2,contract:s.season+2});setRating(G,p,80);
+  // Hold potential at current ability so youth pricing does not decide the auction scenarios.
+  Object.assign(p,{age:20,potential:80,transferListed:true,salary:.2,contract:s.season+2});setRating(G,p,80);
   return p;
 }
 function finish(s,id){let result;while(G.auctionOf(s,id)){result=G.advanceTransferAuction(s,id);assert(result.ok,result.message);}return result;}
@@ -14,7 +15,8 @@ function finish(s,id){let result;while(G.auctionOf(s,id)){result=G.advanceTransf
   G.roster(s,c.id).filter(q=>q.pos==='FW').forEach(q=>setRating(G,q,65));
   const limits={};for(const investment of Object.keys(G.INVESTMENT_STYLES)){G.directorOf(s,c).investment=investment;limits[investment]=G.auctionPlan(s,p,c).limit;}
   assert(limits.winNow>limits.balanced&&limits.balanced>limits.rebuild&&limits.youth>limits.rebuild);
-  assert(limits.value<=G.value(p)*1.15);p.age=25;G.directorOf(s,c).investment='youth';assert.equal(G.auctionPlan(s,p,c),null);
+  G.directorOf(s,c).investment='value';
+  assert(limits.value<=G.auctionPlan(s,p,c).assessed*1.15);p.age=25;G.directorOf(s,c).investment='youth';assert.equal(G.auctionPlan(s,p,c),null);
 }
 // At the same competing price, a value director withdraws while a win-now director raises.
 {
@@ -24,6 +26,8 @@ function finish(s,id){let result;while(G.auctionOf(s,id)){result=G.advanceTransf
     G.roster(s,c.id).filter(q=>q.pos==='FW').forEach(q=>setRating(G,q,65));
     G.directorOf(s,c).investment='value';const competing=G.auctionPlan(s,p,c).limit+1;
     G.directorOf(s,c).investment=investment;const a=G.startTransferAuction(s,p.id,c.id).auction,plan=G.auctionPlan(s,p,c,undefined,p.id);
+    // Keep the reserve below both offers so this case tests a director's response to competition.
+    a.reserve=Math.min(a.reserve,competing-1);
     a.bids=[{club:c.id,...plan,cash:a.reserve,credit:0,raises:0,withdrawn:false}];
     assert(G.deal(s,p.id,competing,null,false,G.wageDemand(s,p).salary).ok);outcomes[investment]=a.bids.find(b=>b.club===c.id);
   }
@@ -48,6 +52,7 @@ function finish(s,id){let result;while(G.auctionOf(s,id)){result=G.advanceTransf
 }
 {
   const s=copy(),p=target(s);s.budget=100000;
+  s.seed=1; // Fix the shortlist draw independently of academy generation.
   const a=G.startTransferAuction(s,p.id).auction;
   assert(a.bids.length>=2);assert.equal(new Set(a.bids.map(b=>b.club)).size,a.bids.length);
   const cash=s.budget,from=p.club,sellerCash=G.clubMarketCapacity(s,s.clubs[from]).budget;

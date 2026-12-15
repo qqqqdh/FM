@@ -1,0 +1,54 @@
+{
+  "positions": [
+    {"name":"GK","scale":[0.978,-4.38],"weights":[{"attribute":"reflexes","weight":0.35},{"attribute":"handling","weight":0.3},{"attribute":"positioning","weight":0.15},{"attribute":"passing","weight":0.05},{"attribute":"kicking","weight":0.05},{"attribute":"acceleration","weight":0.05},{"attribute":"strength","weight":0.05}]},
+    {"name":"CB","scale":[0.968,-0.69],"weights":[{"attribute":"tackling","weight":0.25},{"attribute":"marking","weight":0.25},{"attribute":"positioning","weight":0.2},{"attribute":"heading","weight":0.12},{"attribute":"strength","weight":0.1},{"attribute":"acceleration","weight":0.04},{"attribute":"passing","weight":0.04}]},
+    {"name":"LB","scale":[0.999,-0.69],"weights":[{"attribute":"tackling","weight":0.18},{"attribute":"marking","weight":0.14},{"attribute":"positioning","weight":0.12},{"attribute":"acceleration","weight":0.16},{"attribute":"stamina","weight":0.14},{"attribute":"crossing","weight":0.14},{"attribute":"passing","weight":0.07},{"attribute":"dribbling","weight":0.05}]},
+    {"name":"RB","scale":[0.998,-0.58],"weights":[{"attribute":"tackling","weight":0.18},{"attribute":"marking","weight":0.14},{"attribute":"positioning","weight":0.12},{"attribute":"acceleration","weight":0.16},{"attribute":"stamina","weight":0.14},{"attribute":"crossing","weight":0.14},{"attribute":"passing","weight":0.07},{"attribute":"dribbling","weight":0.05}]},
+    {"name":"DM","scale":[1,0.32],"weights":[{"attribute":"tackling","weight":0.2},{"attribute":"positioning","weight":0.2},{"attribute":"passing","weight":0.18},{"attribute":"marking","weight":0.12},{"attribute":"stamina","weight":0.12},{"attribute":"strength","weight":0.1},{"attribute":"vision","weight":0.08}]},
+    {"name":"CM","scale":[0.955,0.07],"weights":[{"attribute":"passing","weight":0.24},{"attribute":"vision","weight":0.18},{"attribute":"stamina","weight":0.12},{"attribute":"positioning","weight":0.1},{"attribute":"tackling","weight":0.1},{"attribute":"dribbling","weight":0.1},{"attribute":"kicking","weight":0.08},{"attribute":"acceleration","weight":0.08}]},
+    {"name":"AM","scale":[0.976,-1.73],"weights":[{"attribute":"vision","weight":0.22},{"attribute":"passing","weight":0.2},{"attribute":"dribbling","weight":0.18},{"attribute":"kicking","weight":0.14},{"attribute":"finishing","weight":0.12},{"attribute":"acceleration","weight":0.08},{"attribute":"positioning","weight":0.06}]},
+    {"name":"LW","scale":[1.008,1.44],"weights":[{"attribute":"dribbling","weight":0.22},{"attribute":"acceleration","weight":0.2},{"attribute":"crossing","weight":0.16},{"attribute":"finishing","weight":0.12},{"attribute":"passing","weight":0.1},{"attribute":"kicking","weight":0.1},{"attribute":"stamina","weight":0.1}]},
+    {"name":"RW","scale":[0.998,2.02],"weights":[{"attribute":"dribbling","weight":0.22},{"attribute":"acceleration","weight":0.2},{"attribute":"crossing","weight":0.16},{"attribute":"finishing","weight":0.12},{"attribute":"passing","weight":0.1},{"attribute":"kicking","weight":0.1},{"attribute":"stamina","weight":0.1}]},
+    {"name":"ST","scale":[1.003,0.4],"weights":[{"attribute":"finishing","weight":0.3},{"attribute":"heading","weight":0.14},{"attribute":"acceleration","weight":0.14},{"attribute":"positioning","weight":0.12},{"attribute":"strength","weight":0.12},{"attribute":"kicking","weight":0.1},{"attribute":"dribbling","weight":0.08}]}
+  ],
+  "formations": [
+    {"name":"4-3-3","slots":["GK","LB","CB","CB","RB","DM","CM","CM","LW","ST","RW"]},
+    {"name":"4-4-2","slots":["GK","LB","CB","CB","RB","LW","CM","CM","RW","ST","ST"]},
+    {"name":"3-5-2","slots":["GK","CB","CB","CB","LB","DM","CM","AM","RB","ST","ST"]},
+    {"name":"4-2-3-1","slots":["GK","LB","CB","CB","RB","DM","DM","LW","AM","RW","ST"]},
+    {"name":"5-3-2","slots":["GK","LB","CB","CB","CB","RB","DM","CM","AM","ST","ST"]},
+    {"name":"4-2-4","slots":["GK","LB","CB","CB","RB","DM","CM","LW","ST","ST","RW"]},
+    {"name":"3-4-3","slots":["GK","CB","CB","CB","LB","CM","CM","RB","LW","ST","RW"]},
+    {"name":"4-1-4-1","slots":["GK","LB","CB","CB","RB","DM","LW","CM","CM","RW","ST"]}
+  ],
+  "styles": {
+    "티키타카": [{"attribute":"passing","weight":0.4},{"attribute":"vision","weight":0.3},{"attribute":"dribbling","weight":0.2},{"attribute":"positioning","weight":0.1}],
+    "게겐프레싱": [{"attribute":"stamina","weight":0.3},{"attribute":"acceleration","weight":0.3},{"attribute":"tackling","weight":0.2},{"attribute":"positioning","weight":0.2}],
+    "토탈 풋볼": [{"attribute":"positioning","weight":0.3},{"attribute":"passing","weight":0.25},{"attribute":"vision","weight":0.2},{"attribute":"stamina","weight":0.25}],
+    "포지셔널 플레이": [{"attribute":"positioning","weight":0.35},{"attribute":"passing","weight":0.3},{"attribute":"vision","weight":0.25},{"attribute":"dribbling","weight":0.1}],
+    "로우 블록": [{"attribute":"marking","weight":0.3},{"attribute":"tackling","weight":0.25},{"attribute":"positioning","weight":0.3},{"attribute":"heading","weight":0.15}],
+    "맨투맨 하이프레스": [{"attribute":"acceleration","weight":0.3},{"attribute":"stamina","weight":0.3},{"attribute":"marking","weight":0.2},{"attribute":"tackling","weight":0.2}],
+    "다이렉트 플레이": [{"attribute":"heading","weight":0.3},{"attribute":"strength","weight":0.25},{"attribute":"passing","weight":0.25},{"attribute":"positioning","weight":0.2}],
+    "윙 플레이": [{"attribute":"acceleration","weight":0.3},{"attribute":"dribbling","weight":0.25},{"attribute":"crossing","weight":0.3},{"attribute":"stamina","weight":0.15}],
+    "수직적 점유 축구": [{"attribute":"passing","weight":0.35},{"attribute":"vision","weight":0.3},{"attribute":"dribbling","weight":0.2},{"attribute":"acceleration","weight":0.15}],
+    "관계주의 축구": [{"attribute":"passing","weight":0.3},{"attribute":"dribbling","weight":0.3},{"attribute":"vision","weight":0.25},{"attribute":"positioning","weight":0.15}],
+    "유연한 하이브리드": [{"attribute":"passing","weight":0.2},{"attribute":"vision","weight":0.2},{"attribute":"stamina","weight":0.2},{"attribute":"positioning","weight":0.2},{"attribute":"acceleration","weight":0.2}]
+  },
+  "preferred": {
+    "점유": "4-3-3",
+    "압박": "4-2-3-1",
+    "역습": "4-4-2",
+    "수비": "5-3-2",
+    "티키타카": "4-3-3",
+    "게겐프레싱": "4-2-3-1",
+    "토탈 풋볼": "4-3-3",
+    "포지셔널 플레이": "4-2-3-1",
+    "로우 블록": "5-3-2",
+    "맨투맨 하이프레스": "3-5-2",
+    "다이렉트 플레이": "4-4-2",
+    "윙 플레이": "4-3-3",
+    "수직적 점유 축구": "4-2-3-1",
+    "관계주의 축구": "4-3-3",
+    "유연한 하이브리드": "4-2-3-1"
+  }
+}

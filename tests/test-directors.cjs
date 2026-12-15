@@ -12,9 +12,11 @@ assert(s.clubs.slice(1).every(c=>G.directorOf(s,c).football===c.style));
 const legacy=structuredClone(s),people=JSON.stringify([legacy.players,legacy.academy,legacy.aiAcademy]);
 for(const key of ['directorVersion','directors','directorChanges','directorSeasons'])delete legacy[key];
 for(const c of legacy.clubs)for(const key of ['directorId','directorActivity','directorPoorSeasons','directorMidtableSeasons','directorGoldenGeneration'])delete c[key];
+legacy.clubs[1].style='게겐프레싱';
 const seed=legacy.seed,tactics=JSON.stringify(legacy.clubs.map(c=>c.tactics));
 assert(G.validSave(legacy));
 const migrated=G.importSave(legacy);assert(migrated&&G.validSave(migrated));
+assert.equal(G.directorOf(migrated,migrated.clubs[1]).football,'게겐프레싱');
 assert.equal(migrated.seed,seed,'personnel migration preserves match RNG');
 assert.equal(JSON.stringify([migrated.players,migrated.academy,migrated.aiAcademy]),people,'personnel migration preserves players');
 assert.equal(JSON.stringify(migrated.clubs.map(c=>c.tactics)),tactics);
@@ -62,9 +64,17 @@ for(const [input,reason,preferred] of [
   [{newTier:2},'relegation',['rebuild','value']],
   [{crisis:true},'financial_crisis',['value']],
   [{golden:true},'golden_generation',['youth']],
-  [{oldTier:2,newTier:1},'promotion',['winNow','value']],
+
 ]){club.directorGoldenGeneration=false;const event=G.directorSituation(s,club,{...context,...input});assert.equal(event.reason,reason);assert.deepEqual(event.preferred,preferred);}
+assert.equal(G.directorSituation(s,club,{...context,oldTier:2,newTier:1}),null,'promotion alone retains the director');
+const seniorStarters=club.lineup.map(id=>({...G.player(s,id),age:31,salary:1,loan:null}));
+const crisis=G.directorSituation(s,club,{...context,squad:seniorStarters,crisis:true});
+assert.deepEqual(crisis.preferred,['rebuild']);assert.match(crisis.detail,/주급/);
+const youngForwards=seniorStarters.map(p=>({...p,pos:'FW',position:'ST',age:20}));
+const stocked=G.directorSituation(s,club,{...context,golden:true,squad:youngForwards});
+assert.deepEqual(stocked.preferred,['balanced']);assert.match(stocked.detail,/선발 공백/);
 club.directorMidtableSeasons=3;assert.equal(G.directorSituation(s,club,context).reason,'midtable_stagnation');
+assert.deepEqual(G.directorSituation(s,club,{...context,squad:seniorStarters}).preferred,['rebuild']);
 club.directorMidtableSeasons=0;club.directorPoorSeasons=2;assert.equal(G.directorSituation(s,club,context).reason,'missed_targets');
 club.directorPoorSeasons=0;club.directorGoldenGeneration=true;assert.equal(G.directorSituation(s,club,{...context,golden:true}),null,'a continuing golden generation does not replace the director every year');
 
@@ -93,7 +103,10 @@ for(let year=0;year<3;year++){
   const targets=[stagnant,distressed,missed,golden],others=situations.clubs.filter(c=>c.league===0&&!targets.includes(c));
   others.forEach((c,i)=>{c.played=20;c.pts=i<8?60:10;});
   targets.forEach((c,i)=>{c.played=20;c.pts=30-i;c.objective=c===missed&&year<2?'title':'stable';c.marketSpending={season:situations.season,amount:0,income:0,carryover:10000,wages:0};c.directorGoldenGeneration=c!==golden||year>0;});
-  distressed.marketSpending={season:situations.season,amount:G.clubMarketCapacity(situations,distressed).baseBudget+20,income:0,carryover:0,wages:0};
+  distressed.marketSpending={season:situations.season,amount:G.clubMarketCapacity(situations,distressed).baseBudget*3,income:0,carryover:0,wages:0};
+  // A financial crisis without a concentration of veteran wages uses the standard value policy.
+  for (const p of G.roster(situations,distressed.id)) p.age=26;
+  for (const p of G.roster(situations,stagnant.id)) p.age=26;
   situations.week=situations.totalWeeks;assert(G.nextSeason(situations));assert(G.validSave(situations));
   if(year===0){const x=situations.directorChanges.find(x=>x.club===golden.id);assert.equal(x.reason,'golden_generation');assert.equal(x.newInvestment,'youth');}
   if(year===1){assert.equal(situations.directorChanges.find(x=>x.club===distressed.id).reason,'financial_crisis');assert.equal(G.directorOf(situations,distressed).investment,'value');assert.equal(situations.directorChanges.find(x=>x.club===missed.id).reason,'missed_targets');assert.equal(stagnant.directorId,originalStagnant,'midtable pressure waits for three actual seasons');}

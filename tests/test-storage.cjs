@@ -20,7 +20,7 @@ const G = require('../engine.js');
   assert(G.validSave(original));
   const server = http.createServer((req, res) => {
     const file = req.url === '/' ? 'index.html' : req.url.slice(1);
-    if (!['index.html', 'app.js', 'engine.js', 'world.js', 'manager.js', 'style.css', 'sw.js', 'manifest.webmanifest', 'icons/touchline.svg', 'icons/icon-192.png', 'icons/icon-512.png'].includes(file)) { res.writeHead(404).end(); return; }
+    if (!['index.html', 'app.js', 'engine.js', 'world.js', 'manager.js', 'career-storage.js','youth-office-actions.js', 'style.css', 'sw.js', 'manifest.webmanifest', 'icons/touchline.svg', 'icons/icon-192.png', 'icons/icon-512.png'].includes(file)) { res.writeHead(404).end(); return; }
     res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.png') ? 'image/png' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.webmanifest') ? 'application/manifest+json' : 'text/html');
     res.end(fs.readFileSync(path.join(__dirname, '..', file)));
   });
@@ -151,7 +151,7 @@ const G = require('../engine.js');
     assert.equal(await page.evaluate(()=>state.instructions[1].movement),'invert');
     await page.locator('[data-action="advance"]').first().click();
     await page.locator('[data-action="kickoff"]').click();
-    assert.equal(await page.evaluate(()=>state.pending.minute),0);
+    assert(await page.evaluate(()=>state.pending.minute<=1),'kickoff starts the first animated minute');
     assert.equal(await page.evaluate(()=>liveRunning),true,'kickoff must autoplay');
     assert.equal(await page.locator('#live-pitch .live-player').count(),22);
     await page.locator('#live-slot').selectOption('1');
@@ -170,7 +170,8 @@ const G = require('../engine.js');
     await page.evaluate(()=>{while(state.pending.minute<44)G.advanceMinute(state);paintLive();});
     await page.locator('[data-manager="live-step"]').click();
     assert.equal(await page.evaluate(()=>state.pending.minute),45);
-    assert.match(await page.locator('#live-minute').textContent(),/하프타임/);
+    assert.equal(await page.locator('#live-minute').textContent(),'45:00');
+    assert.equal(await page.locator('#live-state').textContent(),'HALF TIME');
     assert.equal(await page.evaluate(()=>liveRunning),false);
     await page.locator('[data-manager="live-sub"]').click();
     assert.equal(await page.evaluate(()=>state.pending.substitutions),1);

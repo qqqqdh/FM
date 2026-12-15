@@ -8,7 +8,7 @@ const file = process.argv[2];
 if (!file || !fs.existsSync(file)) throw new Error('Usage: node tests/test-import-large.cjs <save.json>');
 const expected = JSON.parse(fs.readFileSync(file,'utf8'));
 const root = path.join(__dirname, '..');
-const allowed = new Set(['index.html','app.js','engine.js','world.js','manager.js','style.css','sw.js','manifest.webmanifest']);
+const allowed = new Set(['index.html','career-storage.js','youth-office-actions.js', 'app.js','engine.js','world.js','manager.js','style.css','sw.js','manifest.webmanifest']);
 const server = http.createServer((req,res) => {
   const name = req.url === '/' ? 'index.html' : req.url.slice(1);
   if (!allowed.has(name)) { res.writeHead(404).end(); return; }

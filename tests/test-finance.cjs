@@ -108,7 +108,7 @@ async function ui() {
   const http=require('node:http'),path=require('node:path'),{chromium}=require('playwright');
   const server=http.createServer((req,res)=>{
     const file=req.url==='/'?'index.html':req.url.slice(1);
-    if(!['index.html','world.js','engine.js','manager.js','app.js','style.css'].includes(file))return res.writeHead(404).end();
+    if(!['index.html','world.js','engine.js','manager.js','career-storage.js','youth-office-actions.js','app.js','style.css'].includes(file))return res.writeHead(404).end();
     res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');
     res.end(fs.readFileSync(path.join(__dirname,'..',file)));
   });

@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),G=require('../engine.js');
 const s=G.newGame(42);
-let id=Math.max(...s.players.map(p=>p.id),...s.academy.map(p=>p.id));
+let id=Math.max(...s.players.map(p=>p.id),...s.academy.map(p=>p.id),...s.aiAcademy.map(p=>p.id));
 while(s.academy.length<11)s.academy.push({...s.academy[s.academy.length%5],id:++id,youthMinutes:0,youthStats:[]});
 assert(G.joinYouthLeague(s).ok);
 s.week=Math.floor(s.totalWeeks/14);

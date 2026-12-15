@@ -22,6 +22,9 @@ restedKeepers.forEach(p=>{p.banned=10;p.fitness=100;});
 s.training='balanced';s.intensity=1;
 s.week=5;
 G.autoWeek(s);
+const loanCosts=G.playerFinances(s,loaned);
+assert.equal(round(loanCosts.find(r=>r.club===lender.id).wages),round(G.wage(loaned)*.4));
+assert.equal(round(loanCosts.find(r=>r.club===borrower.id).wages),round(G.wage(loaned)*.6));
 assert.deepEqual(restedKeepers.map(p=>p.fitness),[98,98],'reserve keepers have the same training fatigue after recovery');
 restedKeepers.forEach(p=>{p.banned=0;});
 for(const [i,c] of clubs.entries()){

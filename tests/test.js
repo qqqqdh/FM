@@ -90,13 +90,15 @@ assert.equal(s.budget, Math.round((budget - price) * 100) / 100);
 valid(s);
 
 const loan = findTarget(s), owner = loan.club;
+// Test return ownership with a prospect the AI will retain, separately from its senior squad cuts.
+loan.age = 20; loan.potential = G.MAX_OVR;
 assert(completeDeal(G,s, loan.id, Math.ceil(G.askingPrice(s, loan.id) * .2), null, true).ok);
 assert.equal(loan.loan.owner, owner);
 assert.equal(completeDeal(G,s, loan.id, 1).ok, false);
 const sold = G.newGame(9), offer = sold.incoming[0];
 budget = sold.budget;
 assert(G.acceptOffer(sold, offer.id).ok);
-assert.equal(sold.budget, budget + offer.cash);
+assert.equal(sold.budget, Math.round((budget + offer.cash) * 100) / 100);
 assert.equal(G.player(sold, offer.player).club, offer.club);
 assert.equal(G.acceptOffer(sold, offer.id).ok, false);
 valid(sold);

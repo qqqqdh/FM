@@ -4,7 +4,7 @@ const {chromium}=require('playwright');
 (async()=>{
   const root=path.resolve(__dirname,'..'),server=http.createServer((req,res)=>{
     const file=req.url==='/'?'index.html':req.url.slice(1);
-    if(!['index.html','world.js','engine.js','manager.js','app.js','style.css'].includes(file))return res.writeHead(404).end();
+    if(!['index.html','world.js','engine.js','manager.js','career-storage.js','youth-office-actions.js','app.js','style.css'].includes(file))return res.writeHead(404).end();
     res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,file)));
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
@@ -38,6 +38,9 @@ const {chromium}=require('playwright');
     const buyer=Number(await tab.locator('[data-accept-sell]').first().getAttribute('data-buyer'));
     await tab.locator('[data-accept-sell]').first().click();assert.equal(await tab.evaluate(id=>G.player(state,id).club,sale),buyer);
     await tab.evaluate(()=>saveQueue);await tab.reload();await tab.waitForSelector('.nav-item');assert.equal(await tab.evaluate(id=>G.player(state,id).club,sale),buyer);
+    await tab.evaluate(id=>negotiate(id),sale);
+    assert.equal(await tab.locator('#transfer-type').inputValue(),'loan');
+    assert.equal(await tab.locator('#transfer-type [value="permanent"]').isDisabled(),true);
     assert(await tab.evaluate(()=>G.validSave(state)));assert.deepEqual(errors,[]);
     console.log('PASS UI: shared auction, user bid, reservation, withdrawal, AI raise, user sale, mobile layout and IndexedDB reload.');
   }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}

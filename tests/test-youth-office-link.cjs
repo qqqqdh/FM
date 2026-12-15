@@ -1,0 +1,120 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),net=require('node:net'),os=require('node:os'),path=require('node:path');
+const {chromium,_electron}=require('playwright');
+const root=path.resolve(__dirname,'..'),binary=process.argv[2],baseline=process.argv.includes('--baseline');
+async function freePort(){
+  const socket=net.createServer();
+  await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));
+  const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));return port;
+}
+(async()=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'touchline-office-link-')),port=await freePort();
+  let app,browser,server;
+  try {
+    app=await _electron.launch({executablePath:binary?path.resolve(binary):path.join(root,'node_modules/electron/dist/electron.exe'),
+      args:binary?[]:[root],env:{...process.env,TOUCHLINE_TEST_USER_DATA:temp,TOUCHLINE_TEST_OFFICE_PORT:String(port)}});
+    const game=await app.firstWindow();game.setDefaultTimeout(90000);
+    await game.waitForFunction(()=>document.querySelector('#save-state')?.textContent==='자동 저장됨');
+    const seeded=await game.evaluate(async()=>{
+      state=G.newGame(42);state.careerSelected=true;
+      const id=Math.max(...state.players.map(p=>p.id),...state.aiAcademy.map(p=>p.id),...state.academy.map(p=>p.id))+1;
+      state.players.push({...structuredClone(state.players.find(p=>G.ovr(p)===80&&!p.injury)),id,age:23,potential:99,salary:.1,club:-1});
+      closeModal();render();if(!await save())throw Error('seed');return {id,budget:state.budget};
+    });
+    const opened=app.waitForEvent('window');
+    await game.evaluate(()=>window.open('youth-office.html','_blank','noopener'));
+    const office=await opened;office.setDefaultTimeout(90000);
+    console.log('Opened office with game running');
+    await office.waitForFunction(()=>document.querySelector('#run')?.disabled===false);
+    await office.locator('#auto').check();
+    await office.waitForFunction(()=>document.querySelector('#status').textContent.includes('다음 주부터'));
+    if(baseline){
+      assert.equal(await game.evaluate(()=>state.youthMacroEnabled===true),false);
+      assert.equal(await game.evaluate(()=>save()),false);
+      console.log('REPRODUCED 0.3.18: stale game after office toggle, next game save rejected');return;
+    }
+    assert(await game.evaluate(()=>state.youthMacroEnabled===true));
+    console.log('Native office toggle saved by game');
+    await office.locator('#rule-panel summary').click();
+    const officeOvr=office.locator('[name="faMinOvr"]');
+    await officeOvr.fill('81');
+    await game.evaluate(async()=>{state.budget+=1;render();return save();});
+    await office.waitForFunction(b=>document.querySelector('#calendar').textContent.includes(b.toLocaleString('ko-KR')+'억'),seeded.budget+1);
+    assert.equal(await officeOvr.inputValue(),'81','editing survives background game save');
+    await office.locator('#save-rules').click();
+    await office.waitForFunction(()=>document.querySelector('#status').textContent.includes('조건을 저장'));
+    assert.equal(await game.evaluate(()=>state.youthMacroRules.faMinOvr),81);
+    await office.locator('#run').click();
+    await office.waitForFunction(()=>!document.querySelector('#run').disabled&&document.querySelector('#result').textContent.includes('옵션 임대'));
+    assert(await game.evaluate(id=>state.players.some(p=>p.id===id&&p.club===-1),seeded.id));
+    const probe=await fetch('http://127.0.0.1:'+port+'/load',{method:'POST',headers:{Origin:'http://127.0.0.1:47831','X-Touchline-Office':'1'}});
+    assert.equal(probe.status,200,game.url()+' '+await probe.text());
+    browser=await chromium.launch({headless:true,channel:'msedge'});
+    const web=await browser.newPage();web.setDefaultTimeout(90000);
+    web.on('pageerror',e=>console.error(e.message));
+    web.on('console',m=>{if(m.type()==='error')console.error(m.text());});
+    server=require('../desktop/office-web.cjs').createOfficeServer(port);
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    await web.goto('http://127.0.0.1:'+server.address().port+'/');
+    await web.waitForFunction(()=>document.querySelector('#link-state').textContent.includes('연동 중')&&!document.querySelector('#advance').disabled);
+    assert(await web.locator('#auto').isChecked());
+    console.log('Separate browser connected to native game');
+    await officeOvr.fill('85');
+    await web.locator('#rule-panel summary').click();
+    assert.equal(await web.locator('[name="faMinOvr"]').inputValue(),'81');
+    const beforeCount=parseInt(await web.locator('#free').innerText());
+    await web.locator('[name="faMinOvr"]').fill('80');
+    await web.locator('[name="loanMinutes"]').fill('900');
+    await web.locator('[name="loanWageShare"]').fill('25');
+    await web.locator('[name="loanMode"]').selectOption('age');
+    await web.locator('#save-rules').click();
+    await web.waitForFunction(()=>document.querySelector('#status').textContent.includes('조건을 저장'));
+    assert(parseInt(await web.locator('#free').innerText())>beforeCount);
+    await office.bringToFront();
+    await office.waitForFunction(()=>!document.querySelector('#reload-rules').hidden);
+    assert(await office.locator('#save-rules').isDisabled());
+    assert.equal(await officeOvr.inputValue(),'85');
+    await office.locator('#reload-rules').click();
+    assert.equal(await officeOvr.inputValue(),'80');
+    assert.equal(await office.locator('[name="loanMinutes"]').inputValue(),'900');
+    assert(await game.evaluate(()=>state.youthMacroRules.loanMode==='age'&&state.youthMacroRules.loanWageShare===25));
+    const oldRevision=await web.evaluate(()=>revision);
+    await web.locator('#advance').click();
+    await web.waitForFunction(()=>!document.querySelector('#advance').disabled&&document.querySelector('#calendar').textContent.includes('1/40R'));
+    assert.equal(await game.evaluate(()=>state.week),1);
+    assert(await game.evaluate(id=>state.players.some(p=>p.id===id&&p.loan?.purchasePrice>0&&p.loan.minutes===900&&p.loan.wageShare===25),seeded.id));
+    console.log('PASS: browser rule edit changes the weekly in-game contract, concurrent editor keeps its draft, and counts follow saved rules');
+    await office.bringToFront();
+    await office.waitForFunction(()=>document.querySelector('#calendar').textContent.includes('1/40R'));
+    const request=(action,revision,origin='http://127.0.0.1:47831')=>fetch('http://127.0.0.1:'+port+'/'+action,{method:'POST',headers:{Origin:origin,'X-Touchline-Office':'1','X-Career-Revision':revision}});
+    assert.equal((await (await request('advance',oldRevision)).json()).ok,false);
+    assert.equal((await request('advance',oldRevision,'https://example.invalid')).status,403);
+    assert.equal(await game.evaluate(()=>state.week),1);
+    const sharedRevision=await game.evaluate(()=>saveToken);
+    const simultaneous=await Promise.all([request('advance',sharedRevision),request('advance',sharedRevision)]);
+    assert.deepEqual((await Promise.all(simultaneous.map(r=>r.json()))).map(r=>r.ok).sort(),[false,true]);
+    assert.equal(await game.evaluate(()=>state.week),2);
+    await game.reload();await game.waitForFunction(()=>document.querySelector('#save-state')?.textContent==='자동 저장됨');
+    assert(await game.evaluate(id=>state.week===2&&state.youthMacroEnabled&&G.validSave(state)&&state.youthMacroRules.loanMinutes===900&&state.players.some(p=>p.id===id&&p.loan?.purchasePrice>0&&p.loan.minutes===900),seeded.id));
+    await game.close();
+    await office.bringToFront();
+    await office.waitForFunction(()=>current?.enabled&&!busy&&!checking&&document.querySelector('#link-state').textContent.includes('운영실에서'));
+    await office.locator('#auto').uncheck();
+    await office.waitForFunction(()=>!busy);
+    assert.equal(await office.evaluate(()=>current?.enabled),false,await office.locator('#status').innerText());
+    const reopening=app.waitForEvent('window');
+    await app.evaluate(({app})=>app.emit('second-instance',{},[],process.cwd(),{office:false}));
+    const reopened=await reopening;
+    await reopened.waitForFunction(()=>document.querySelector('#save-state')?.textContent==='자동 저장됨');
+    assert(await reopened.evaluate(()=>state.week===2&&!state.youthMacroEnabled));
+    await office.bringToFront();
+    await office.waitForFunction(()=>document.querySelector('#link-state').textContent.includes('열린 게임과 연동 중'));
+    console.log('PASS: native office continues alone and reconnects when the game is reopened');
+    console.log('PASS: native game and office share both directions; separate browser controls same career; simultaneous advances commit once; save survives reload');
+  } finally {
+    if(browser)await browser.close();
+    if(server)server.close();
+    if(app){if(baseline)await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(w=>w.destroy())).catch(()=>{});await app.close().catch(()=>{});}
+    if(path.dirname(temp)===path.resolve(os.tmpdir())&&path.basename(temp).startsWith('touchline-office-link-'))fs.rmSync(temp,{recursive:true,force:true,maxRetries:4,retryDelay:250});
+  }
+})().catch(error=>{console.error(error);process.exitCode=1;});

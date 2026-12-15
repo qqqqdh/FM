@@ -2,6 +2,7 @@
 // node tests/test-retirement.cjs [--ui]; browser checks use an isolated career.
 const assert = require('node:assert/strict');
 const G = require('../engine.js');
+const {setRating} = require('./rating-helper.cjs');
 const copy = s => JSON.parse(JSON.stringify(s));
 const s = G.newGame(42), own = G.roster(s);
 const p = own.find(p => p.pos === 'DF'), waiting = own.find(p => p.pos === 'FW');
@@ -43,10 +44,22 @@ assert.equal(waiting.club, 0); assert(!waiting.retired);
 assert.equal(young.retirementRequestSeason, s.season, 'turning 35 creates a request');
 assert(G.validSave(copy(s)));
 
-const loanState = copy(s), loanPlayer = G.player(loanState, p.id);
+const loanState = copy(requested), loanPlayer = G.player(loanState, p.id);
+// Recruitment stops at 34; a summer loan can remain active when its owner turns 35.
+loanPlayer.age=34; delete loanPlayer.retirementRequestSeason;
+loanState.week=loanState.totalWeeks;
 loanState.budget = 10000;
-const offer = G.loanOffers(loanState, p.id)[0];
-assert(offer); assert(G.loanOut(loanState, p.id, offer.club).ok);
+// Give this retirement-state test an eligible borrower instead of relying on random market demand.
+const borrower = loanState.clubs.find(c=>c.id>0&&loanState.leagues[c.league].flag==='EN'&&loanState.leagues[c.league].tier===1&&G.directorPolicy(loanState,c).maxAge>=34);
+assert(borrower);
+borrower.marketSpending={season:loanState.season,amount:0,income:10000};
+borrower.tactics.formation='4-4-2';
+G.roster(loanState,borrower.id).filter(p=>p.pos===loanPlayer.pos).forEach(p=>setRating(G,p,40));
+assert(G.validSave(copy(loanState)));
+const offer = G.loanOffers(loanState, p.id,100)[0];
+assert(offer); assert(G.loanOut(loanState, p.id, offer.club,null,100).ok);
+assert(G.nextSeason(loanState));
+assert.equal(loanPlayer.age,35); assert(loanPlayer.loan);
 assert.equal(loanPlayer.retirementRequestSeason, undefined);
 assert(!G.resolveRetirement(loanState, p.id, true).ok);
 G.upgradeSave(loanState);
@@ -86,7 +99,7 @@ async function runUI() {
   const {chromium} = require('playwright');
   const server = http.createServer((req,res) => {
     const file = req.url === '/' ? 'index.html' : req.url.slice(1);
-    if (!['index.html','world.js','engine.js','manager.js','app.js','style.css'].includes(file)) return res.writeHead(404).end();
+    if (!['index.html','world.js','engine.js','manager.js','career-storage.js','youth-office-actions.js','app.js','style.css'].includes(file)) return res.writeHead(404).end();
     res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
     res.end(fs.readFileSync(path.join(__dirname,'..',file)));
   });

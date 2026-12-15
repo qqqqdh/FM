@@ -1,0 +1,58 @@
+'use strict';
+const assert = require('node:assert/strict');
+const G = require('../engine.js');
+const {setRating} = require('./rating-helper.cjs');
+const s = G.newGame(42);
+const seller = s.clubs.find(c => c.name === '뉴캐슬');
+const buyer = s.clubs.find(c => c.name === '리버풀');
+const p = G.roster(s,seller.id).find(q => q.pos === 'FW' && G.canRelease(s,q.id));
+seller.objective = 'stable';
+buyer.marketSpending = {season:s.season,amount:0,income:10000};
+G.directorOf(s,buyer).investment = 'balanced';
+G.roster(s,buyer.id).filter(q => q.pos === 'FW').forEach(q => setRating(G,q,65));
+Object.assign(p,{age:20,potential:90,transferListed:true,salary:.2,contract:s.season+2});
+setRating(G,p,80);
+const plan = G.auctionPlan(s,p,buyer);
+assert(plan && plan.limit > 1);
+const money = n => Math.round(n*100)/100;
+const reserve = money(plan.limit*1.04), opening = money(plan.limit*.9);
+const counter = money((reserve+opening)/2);
+function settle(state, limit) {
+  const result = G.startTransferAuction(state,p.id,buyer.id);
+  assert(result.ok);
+  const a = result.auction;
+  a.round = 3;
+  a.reserve = reserve;
+  a.bids = [{club:buyer.id,...plan,limit,cash:opening,credit:0,withdrawn:false,raises:0}];
+  G.advanceTransferAuction(state,p.id);
+  return state.auctionHistory.at(-1);
+}
+const declined = structuredClone(s);
+const rejected = settle(declined,opening);
+assert.equal(rejected.countered,true);
+assert.equal(rejected.status,'unsold');
+assert.equal(G.player(declined,p.id).club,seller.id);
+const sold = settle(s,plan.limit);
+assert.equal(sold.status,'sold');
+assert.equal(sold.countered,true);
+assert.equal(sold.openingReserve,reserve);
+assert.equal(sold.fee,counter);
+assert.equal(p.club,buyer.id);
+assert(G.validSave(s));
+
+const events = new Map();
+G.setMarketObserver((year,window,club,player,step) => {
+  const key = [year,window,club,player].join('/');
+  const previous = events.get(key)||0;
+  if(step===2) assert(previous & 1,'bid must have a candidate');
+  if(step===4) assert(previous & 2,'award must have a bid');
+  events.set(key,previous|step);
+});
+G.autoWeek(s);
+G.autoWeek(s);
+G.setMarketObserver(null);
+assert(s.saleListWindow);
+assert(s.clubs.some(c => c.lastMarketReview > 0));
+assert([...events.values()].some(flags => (flags & 7) === 7));
+assert(G.validSave(s));
+console.log('PASS: funded counteroffer, valuation limit, sale listing, demand matching and candidate/bid/award events');

@@ -1,38 +1,48 @@
 {
   "name": "touchline",
-  "version": "0.3.1",
+  "version": "0.4.8",
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
-    "desktop": "electron .",
-    "dist:win": "electron-builder --win nsis --x64"
+    "desktop": "npm run desktop:go",
+    "build:core": "go -C core build -o ../dist/go/touchline-core.exe ./cmd/touchline-core",
+    "desktop:go": "npm run build:core && electron . --go",
+    "dist:win": "npm run build:core && electron-builder --win nsis --x64",
+    "desktop:legacy": "electron . --legacy"
   },
   "devDependencies": {
     "electron": "44.7.0",
     "electron-builder": "26.15.3"
   },
   "build": {
-    "appId": "io.touchline.game",
-    "productName": "TOUCHLINE",
+    "appId": "io.touchline.game.go",
+    "productName": "TOUCHLINE Go",
     "files": [
-      "index.html",
+      "icons/icon.ico",
       "style.css",
-      "world.js",
-      "engine.js",
-      "manager.js",
-      "app.js",
-      "sw.js",
-      "manifest.webmanifest",
-      "icons/**",
       "desktop/main.cjs",
+      "desktop/core.cjs",
+      "desktop/preload.cjs",
+      "desktop/go.*",
       "package.json"
     ],
-    "directories": { "output": "dist" },
-    "win": { "target": "nsis", "icon": "icons/icon.ico" },
+    "directories": {
+      "output": "dist/go-release"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "icons/icon.ico"
+    },
     "nsis": {
-      "artifactName": "TOUCHLINE-Setup-${version}.${ext}",
+      "artifactName": "TOUCHLINE-Go-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
-    }
+    },
+    "extraResources": [
+      {
+        "from": "dist/go/touchline-core.exe",
+        "to": "touchline-core.exe"
+      }
+    ]
   }
 }

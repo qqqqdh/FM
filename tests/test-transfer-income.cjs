@@ -42,18 +42,46 @@ assert(G.nextSeason(rollover));
 assert.equal(rolloverClub.marketSpending.season, rollover.season);
 assert.equal(rolloverClub.marketSpending.carryover,expectedCarry);
 const nextSeasonAccount = G.clubMarketCapacity(rollover,rolloverClub);
-assert.equal(nextSeasonAccount.budget, nextSeasonAccount.baseBudget + nextSeasonAccount.carryover + nextSeasonAccount.income - nextSeasonAccount.spent);
+assert.equal(nextSeasonAccount.budget, +(nextSeasonAccount.baseBudget + nextSeasonAccount.carryover + nextSeasonAccount.income - nextSeasonAccount.spent).toFixed(2));
 assert(G.validSave(copy(rollover)));
 
 const loan = G.roster(s,seller.id).find(p => G.canRelease(s,p.id));
 const option = G.askingPrice(s,loan.id), fee = Math.ceil(option*.2);
 assert(completeDeal(G,s,loan.id,fee,null,true,G.wageDemand(s,loan).salary,option).ok);
 assert.equal(seller.marketSpending.income,3900+fee,'loan fee credits the owner');
+assert.equal(G.clubMarketCapacity(s,seller).saleBalance,3900,'a loan fee is ordinary income');
 assert(G.exerciseLoanOption(s,loan.id).ok);
 assert.equal(seller.marketSpending.income,3900+fee+option,'option is a separate receipt');
+assert.equal(G.clubMarketCapacity(s,seller).saleBalance,3900+option,'the cash option price is a protected sale');
 assert(!G.exerciseLoanOption(s,loan.id).ok);
 assert.equal(seller.marketSpending.income,3900+fee+option,'option cannot be credited twice');
 assert(G.validSave(copy(s)));
+
+// Spending exhausts ordinary cash first. A later loan fee cannot recreate protected money.
+const drain=copy(s), drainSeller=drain.clubs[seller.id];
+const drainBefore=G.clubMarketCapacity(drain,drainSeller);
+drainSeller.marketSpending.amount=+(drainBefore.budget-100).toFixed(2);
+const loanee=G.roster(drain,drainSeller.id).find(p=>!p.loan && G.canRelease(drain,p.id));
+const loanFee=Math.ceil(G.askingPrice(drain,loanee.id)*.2);
+assert(G.deal(drain,loanee.id,loanFee,null,true,G.wageDemand(drain,loanee).salary).ok);
+assert.equal(G.clubMarketCapacity(drain,drainSeller).saleBalance,100);
+assert.equal(G.clubMarketCapacity(drain,drainSeller).budget,100+loanFee);
+
+// A season with no new sales must preserve the carried balance too.
+const seasons=copy(s), continuing=seasons.clubs[seller.id];
+for(let i=0;i<2;i++){
+  const beforeClose=G.clubMarketCapacity(seasons,continuing);
+  seasons.week=seasons.totalWeeks;seasons.weekSlot=0;
+  assert(G.nextSeason(seasons));
+  const close=seasons.economyLog.findLast(e=>e.club===seller.id && e.season===seasons.season-1 && e.reason==='idle_cash');
+  assert.equal(close.saleBalance,beforeClose.saleBalance);
+  assert(continuing.marketSpending.carryover>=close.saleBalance);
+  assert.equal(continuing.marketSpending.carryover,+(close.carryover-close.operating).toFixed(2));
+  const afterClose=G.clubMarketCapacity(seasons,continuing).saleBalance;
+  G.upgradeSave(seasons);
+  assert.equal(G.clubMarketCapacity(seasons,continuing).saleBalance,afterClose);
+  assert(afterClose>0 && afterClose<=close.saleBalance);
+}
 
 // Swap credit is not cash income, including a zero-cash swap.
 const trade = G.newGame(42); trade.budget = 10000;

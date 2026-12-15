@@ -21,6 +21,12 @@ assert(Object.values(s.nameState).every(state => state.next < state.total), 'ini
 assert(s.players.filter(p => s.leagues[s.clubs[p.club].league].flag === 'KR' && !/^[가-힣]{2,3}$/.test(p.name)).length <= 4, 'Korean generated names should have a surname and one or two given-name syllables');
 assert(G.validSave(copy(s)));
 
+const oldPool = copy(s); oldPool.nameState.IT.total = 6216;
+const migrated = G.importSave(oldPool);
+assert(migrated, 'old name-pool metadata remains loadable');
+assert.deepEqual(migrated.players.map(p=>p.name),s.players.map(p=>p.name),'pool expansion never renames existing players');
+assert.equal(migrated.seed,s.seed,'loading old pool metadata does not consume randomness');
+
 const legacy = copy(s);
 legacy.players[0].name = '차지안도윤';
 legacy.players[1].name = '김민';

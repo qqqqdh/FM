@@ -14,17 +14,20 @@ const samples=[lower,promoted,seller];
 promoted.objective='promotion';lower.objective=seller.objective='stable';
 for(const c of samples)c.marketSpending={season:s.season,amount:0,income:0,carryover:1000,wages:0};
 seller.marketSpending.income=2000;seller.marketSpending.sales=2000;
-const expected=new Map(samples.map(c=>{
-  const base=G.clubMarketCapacity(s,c).baseBudget, a=c.marketSpending;
-  const kept=base*(c.objective==='promotion'?.75:.5)+Math.min(a.sales||0,base*.5);
-  const cash=base+a.carryover+a.income;
-  return[c.id,Math.round((cash-Math.max(0,cash-kept)*.9)*100)/100];
-}));
+const beforeCash=new Map(samples.map(c=>[c.id,G.clubMarketCapacity(s,c).budget]));
 const debtBase=G.clubMarketCapacity(s,debt).baseBudget;
 debt.marketSpending={season:s.season,amount:debtBase+20,income:0,carryover:0,wages:20};
 s.week=s.totalWeeks;
 assert(G.nextSeason(s));
-for(const c of samples)assert.equal(c.marketSpending.carryover,expected.get(c.id),'scale-based idle expense includes promotion clubs and bounds the sale exemption');
+for(const c of samples){
+  const expense=s.economyLog.find(e=>e.club===c.id&&e.reason==='idle_cash')?.operating||0;
+  assert.equal(c.marketSpending.carryover,Math.round((beforeCash.get(c.id)-expense)*100)/100,'idle operating expense is deducted exactly once');
+  if(c!==seller)assert(c.marketSpending.carryover<beforeCash.get(c.id)*.5,'ordinary idle cash is still charged');
+}
+const salePlan=s.economyLog.find(e=>e.club===seller.id&&e.reason==='idle_cash');
+assert.equal(salePlan.saleBalance,2000,'the entire unspent sale is carried at settlement');
+assert(seller.marketSpending.carryover>=2000);
+assert.equal(s.economyLog.find(e=>e.club===lower.id&&e.reason==='idle_cash').saleBalance,0,'clubs without sales cannot protect ordinary cash');
 for(const c of samples)assert(s.economyLog.some(e=>e.club===c.id&&e.reason==='idle_cash'&&e.operating>0),'idle expenses are recorded');
 assert.equal(debt.marketSpending.carryover,-20,'debt is preserved');
 const idleExpense=s.economyLog.find(e=>e.club===penny.id&&e.reason==='idle_cash').operating;
@@ -32,8 +35,8 @@ assert.equal(Math.round((penny.marketSpending.carryover+idleExpense)*100)/100,pe
 assert(s.clubs.slice(1).every(c=>G.roster(s,c.id).length<=22),'annual AI squads stay within the 22-player target');
 for(const tier of [2,3,4]){
   const c=regular.find(c=>s.leagues[c.league].tier===tier);
-  c.objective='stable';assert(G.clubMarketCapacity(s,c).rating<=104-tier*10);
-  c.objective='promotion';assert(G.clubMarketCapacity(s,c).rating<=108-tier*10);
+  c.objective='stable';const ordinary=G.clubMarketCapacity(s,c).rating;
+  c.objective='promotion';assert.equal(G.clubMarketCapacity(s,c).rating,Math.min(G.MAX_OVR,ordinary+4));
 }
 assert(G.validSave(s));
 assert(G.importSave(structuredClone(s)));

@@ -3,19 +3,44 @@ const assert = require('node:assert/strict'), G = require('../engine.js');
 
 const s = G.newGame(42), p = G.roster(s).find(p => p.pos === 'FW');
 assert.deepEqual(new Set(s.clubs.slice(1).map(c => c.style)), new Set(['점유','압박','역습','수비']));
+const club=s.clubs[1], manager=s.coaches[club.coachId-1], plan={...manager.matchPlan};
+assert(new Set(s.coaches.filter(c=>c.style===manager.style).map(c=>JSON.stringify(c.matchPlan))).size>1);
+for (const style of ['점유','압박','역습','수비']) {
+  const group=s.clubs.filter(c=>c.coachStyle===style);
+  assert(new Set(group.map(c=>JSON.stringify(s.coaches[c.coachId-1].preferences))).size>1);
+  for (const c of group) for (const [key,value] of Object.entries(s.coaches[c.coachId-1].preferences))
+    assert.equal(c.tactics[key],value);
+}
+const slots=G.SLOTS[club.tactics.formation], fullback=slots.indexOf('LB'), centreBack=slots.indexOf('CB');
+manager.matchPlan.movement='hold';
+const held=G.tacticalPosition(s,club.id,fullback), compact=G.strength(s,club.id);
+manager.matchPlan.movement='overlap';
+const wide=G.tacticalPosition(s,club.id,fullback), stretched=G.strength(s,club.id);
+assert(wide.x>held.x && wide.y<held.y && stretched.attack>compact.attack && stretched.defense<compact.defense);
+manager.matchPlan.marking='zonal';
+const line=G.tacticalPosition(s,club.id,centreBack,'defend');
+manager.matchPlan.marking='cover';
+assert(G.tacticalPosition(s,club.id,centreBack,'defend').x<line.x);
+manager.matchPlan.passing='short';
+const short=G.strength(s,club.id);
+manager.matchPlan.passing='direct';
+const direct=G.strength(s,club.id);
+assert(short.control>direct.control && direct.attack>short.attack);
+manager.matchPlan=plan;
 p.age = 20;
 p.potential = G.ovr(p);
-const before = G.getTransferOffers(s,p.id);
-assert(before.length);
+const offers = G.getTransferOffers(s,p.id);
+assert(offers.length);
+const buyer = s.clubs[offers[0].club], before = G.auctionPlan(s,p,buyer);
+assert(before);
+// Isolate the buyer's plan: the seller's reserve also rises with potential, and cash can hit the budget cap.
 p.potential = 110;
-assert.deepEqual(G.getTransferOffers(s,p.id), before, 'unscouted potential must not affect AI bids');
-const buyer = s.clubs[before[0].club];
+assert.deepEqual(G.auctionPlan(s,p,buyer), before, 'unscouted potential must not affect AI valuation or limits');
 buyer.scouting.push({player:p.id,remaining:1});
-assert.deepEqual(G.getTransferOffers(s,p.id), before, 'unfinished reports must reveal nothing');
+assert.deepEqual(G.auctionPlan(s,p,buyer), before, 'unfinished reports must reveal nothing');
 buyer.scouting[0].remaining = 0;
-// A completed report reveals the potential: the club bids higher, or drops out once the price passes its budget.
-const scouted = G.getTransferOffers(s,p.id).find(o => o.club === buyer.id);
-assert(!scouted || scouted.cash > before[0].cash && scouted.score > before[0].score, 'completed reports may affect bids');
+const scouted = G.auctionPlan(s,p,buyer);
+assert(scouted && scouted.assessed > before.assessed && scouted.score > before.score, 'completed reports inform the buyer even when its cash limit is capped');
 
 const base = {...p,position:'CB',atk:80,def:80,tech:80,pace:80,fitness:100,attributes:Object.fromEntries(Object.keys(G.DETAILS).map(k=>[k,70]))};
 const passer = {...base,id:-1,attributes:{...base.attributes,passing:100,vision:100}};
@@ -46,9 +71,17 @@ const oldTactics = legacy.clubs.map(c=>({...c.tactics}));
 G.upgradeSave(legacy);
 assert(G.validSave(legacy));
 assert(legacy.clubs.slice(1).every(c=>c.style&&c.coachStyle&&c.coachSince===s.season&&c.coachPoorSeasons===0&&Array.isArray(c.scouting)));
-assert.equal(legacy.coachPolicyVersion,1);
+assert.equal(legacy.coachPolicyVersion,2);
 assert.equal(legacy.coaches.length,legacy.clubs.length-1);
 assert.deepEqual(legacy.clubs.map(c=>c.tactics),oldTactics,'existing club tactics stay intact');
+const oldPlan={...legacy.coaches[0].matchPlan}, oldSeed=legacy.seed;
+delete legacy.coaches[0].matchPlan;
+assert(G.validSave(legacy),'saves from before individual instructions can be imported');
+G.upgradeSave(legacy);
+assert.deepEqual(legacy.coaches[0].matchPlan,oldPlan);
+assert.equal(legacy.seed,oldSeed);
+legacy.coaches[0].matchPlan.movement='invalid';
+assert(!G.validSave(legacy));
 
 const seller = s.clubs.find(c=>c.id>0&&!G.reserveParent(s,c));
 G.directorOf(s,seller).investment='balanced';
@@ -83,7 +116,8 @@ assert.equal(change.candidates[0].style,bottom.coachStyle);
 assert(change.fee>0&&change.newCoach===bottom.coachId&&change.previousCoach===oldCoachId);
 assert.equal(transition.coaches[oldCoachId-1].career.at(-1).to,transition.season-1);
 assert.equal(transition.coaches[bottom.coachId-1].career.at(-1).club,bottom.id);
-assert(change.candidates.length===3 && Number.isFinite(change.squadStats.passing));
+assert(transition.coaches.every(c=>c.matchPlan), 'employed, newly hired and out-of-work coaches all have plans');
+assert(change.candidates.length>=3 && change.candidates.length<=7 && Number.isFinite(change.squadStats.passing));
 assert.equal(transition.coachSeasons.filter(x=>x.club===bottom.id).length,2);
 assert(transition.coachSeasons.every(x=>x.season<transition.season));
 assert(G.validSave(transition));

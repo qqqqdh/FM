@@ -1,0 +1,84 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path');
+const {chromium,_electron}=require('playwright'),os=require('node:os');
+const artifacts=path.join(__dirname,'..','test-artifacts','live-view');
+fs.mkdirSync(artifacts,{recursive:true});
+(async()=>{
+  const allowed=new Set(['index.html','career-storage.js','youth-office-actions.js', 'app.js','manager.js','engine.js','world.js','style.css','sw.js','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png','icons/touchline.svg']);
+  const server=http.createServer((req,res)=>{const name=req.url==='/'?'index.html':req.url.slice(1);if(!allowed.has(name)){res.writeHead(404).end();return;}res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':name.endsWith('.png')?'image/png':'text/html');res.end(fs.readFileSync(path.join(__dirname,'..',name)));});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser,desktop,profile;
+  try{
+    let context,page;
+    if(process.argv[2]){
+      profile=fs.mkdtempSync(path.join(os.tmpdir(),'touchline-live-'));
+      desktop=await _electron.launch({executablePath:process.argv[2],env:{...process.env,TOUCHLINE_TEST_USER_DATA:profile}});
+      page=await desktop.firstWindow();context=page.context();await page.setViewportSize({width:1440,height:900});
+    }else{
+      browser=await chromium.launch({headless:true,channel:'msedge'});
+      context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});page=await context.newPage();
+    }
+    page.setDefaultTimeout(120000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    if(!desktop)await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.waitForFunction(()=>saveStatus==='자동 저장됨');
+    await page.locator('[data-start-career]').first().click();await page.evaluate(()=>saveQueue);
+    await page.locator('[data-action="advance"]').first().click();await page.locator('[data-action="kickoff"]').click();
+    await page.waitForFunction(()=>!!document.querySelector('#live-pitch'));
+    await page.evaluate(()=>{
+      pauseLive();liveFraction=0;state.pending.minute=0;
+      const m=state.pending.half;m.hg=0;m.ag=0;m.events=[];m.shots=[0,0];m.onTarget=[0,0];m.playerStats={};delete m.lastAction;
+      window.actualAdvance=G.advanceMinute;
+      G.advanceMinute=s=>{const p=s.pending,m=p.half,id=s.clubs[m.h].lineup[10];p.minute++;m.hg++;m.shots[0]++;m.onTarget[0]++;m.lastAction={club:m.h,player:id,receiver:null,type:'goal'};m.playerStats[id]={minutes:1,starts:1,goals:1,assists:0,shots:1,onTarget:1};m.events.push({minute:p.minute,club:m.h,player:id,name:G.player(s,id).name,text:'테스트 득점'});return m;};
+      toggleLive();
+    });
+    await page.waitForFunction(()=>state.pending.minute===1);await page.evaluate(()=>{pauseLive();paintLive();});
+    const prefix=process.env.LIVE_ARTIFACT_PREFIX||'after';
+    await page.locator('#modal').screenshot({path:path.join(artifacts,prefix+'.png')});
+    assert.equal((await page.locator('#live-score').textContent()).replace(/\s/g,''),'0:0','score waits for the ball to reach the net');
+    await page.evaluate(()=>{const goal=liveSequence.segments.find(p=>p.kind==='celebrate');liveFraction=(goal.begin+goal.endTime)/2;paintLive();});
+    assert(await page.locator('#live-goal-banner').isVisible(),'goal celebration appears after impact');
+    assert.equal((await page.locator('#live-score').textContent()).replace(/\s/g,''),'1:0');
+    await page.locator('#modal').screenshot({path:path.join(artifacts,prefix+'-goal.png')});
+    await page.evaluate(()=>{liveFraction=1;paintLive();});
+    assert.equal((await page.locator('#live-score').textContent()).replace(/\s/g,''),'1:0');
+    await page.evaluate(()=>{G.advanceMinute=window.actualAdvance;state=G.newGame(42);G.startMatch(state);openLive();});
+    await page.locator('#live-slot').selectOption('6');
+    assert.equal(await page.locator('[data-live-club="0"][data-live-player="6"]').getAttribute('aria-pressed'),'true');
+    await page.locator('[data-live-tactic="press"]').selectOption('2');
+    assert.equal(await page.evaluate(()=>me().tactics.press),2);
+    await page.locator('#live-speed').selectOption('10');
+    await page.locator('[data-manager="live-toggle"]').click();
+    await page.waitForFunction(()=>state.pending.minute>=3&&liveFraction>.15);
+    const a=await page.evaluate(()=>({ball:{...liveFrame.ball},players:liveFrame.players.map(p=>[p.x,p.y])}));
+    await page.waitForTimeout(160);
+    const b=await page.evaluate(()=>({ball:{...liveFrame.ball},players:liveFrame.players.map(p=>[p.x,p.y])}));
+    assert.notDeepEqual(a.ball,b.ball,'ball moves during real gameplay');assert.notDeepEqual(a.players,b.players,'players support and defend');
+    await page.locator('[data-manager="live-toggle"]').click();
+    const paused=await page.evaluate(()=>[state.pending.minute,liveFraction,liveFrame.ball.x,liveFrame.ball.y]);
+    await page.waitForTimeout(160);assert.deepEqual(await page.evaluate(()=>[state.pending.minute,liveFraction,liveFrame.ball.x,liveFrame.ball.y]),paused,'pause freezes scene');
+    await page.locator('#modal').screenshot({path:path.join(artifacts,prefix+'-desktop.png')});
+    await page.setViewportSize({width:390,height:844});
+    assert(await page.locator('#live-pitch').evaluate(el=>el.getBoundingClientRect().right<=innerWidth),'pitch fits small screens');
+    await page.locator('#modal').screenshot({path:path.join(artifacts,prefix+'-mobile.png')});
+    await page.setViewportSize({width:1440,height:900});
+    await page.evaluate(()=>{while(state.pending.minute<44)G.advanceMinute(state);paintLive();});
+    await page.locator('[data-manager="live-toggle"]').click();
+    await page.waitForFunction(()=>state.pending.minute===45&&!liveRunning&&liveFraction===1);
+    assert.equal(await page.locator('#live-minute').textContent(),'45:00');assert.equal(await page.locator('#live-state').textContent(),'HALF TIME');
+    const incoming=await page.locator('#live-in').inputValue();
+    await page.locator('[data-manager="live-sub"]').click();
+    assert.equal(await page.evaluate(()=>state.pending.substitutions),1);
+    assert.equal(await page.locator('[data-player-dot="'+incoming+'"]').count(),1,'substitute replaces a marker');
+    assert.equal(await page.locator('#live-pitch .live-player').count(),22);
+    await page.locator('[data-manager="live-toggle"]').click();
+    await page.waitForFunction(()=>state.pending.minute>=46);await page.evaluate(()=>{pauseLive();while(state.pending.minute<59)G.advanceMinute(state);paintLive();toggleLive();});
+    const opponentBefore=await page.evaluate(()=>{const lineup=state.clubs[state.pending.half.h===0?state.pending.half.a:state.pending.half.h].lineup;for(const id of lineup)G.player(state,id).fitness=35;return lineup.slice();});
+    await page.waitForFunction(()=>state.pending.minute>=61);await page.evaluate(()=>{pauseLive();paintLive();});
+    assert.notDeepEqual(await page.evaluate(()=>state.clubs[state.pending.half.h===0?state.pending.half.a:state.pending.half.h].lineup),opponentBefore,'opponent actually performs automatic substitutions');
+    assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('#live-pitch .live-player')].map(el=>Number(el.dataset.playerDot)).sort((a,b)=>a-b)),await page.evaluate(()=>[...state.clubs[state.pending.half.h].lineup,...state.clubs[state.pending.half.a].lineup].sort((a,b)=>a-b)),'automatic substitutes refresh markers');
+    await page.evaluate(()=>{while(state.pending.minute<89)G.advanceMinute(state);paintLive();toggleLive();});
+    await page.waitForFunction(()=>!state.pending&&state.week===1);
+    assert(await page.evaluate(()=>G.validSave(state)),'full time leaves a valid save');
+    assert.deepEqual(errors,[]);
+    await page.evaluate(()=>saveQueue);console.log('PASS: goal timing, natural movement, pause, speed, selection, tactics, mobile, halftime, manual/automatic substitutes, full time and valid save');
+  }finally{if(desktop)await desktop.close();if(browser)await browser.close();await new Promise(r=>server.close(r));if(profile&&path.resolve(profile).startsWith(path.resolve(os.tmpdir())+path.sep))fs.rmSync(profile,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1;});

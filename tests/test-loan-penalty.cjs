@@ -1,6 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const G = require('../engine.js');
+const fs=require('node:fs'),vm=require('node:vm');
+const seasonLoans=vm.runInNewContext(fs.readFileSync(require.resolve('../youth-office-actions.js'),'utf8')+'\nofficeSeasonLoans',{FM:G});
 const copy = s => JSON.parse(JSON.stringify(s));
 const penaltyEntries = s => s.ledger.filter(x => x.label.includes('임대 출전 약속 위약금'));
 
@@ -28,6 +30,7 @@ const beforeIdle=game=>game.clubs[offer.club].marketSpending.carryover+(game.eco
 assert.equal(Math.round((beforeIdle(withoutPenalty)-beforeIdle(s))*100)/100,penalty);
 assert(s.news.some(n=>n.title==='임대 출전 약속 미달'&&n.text.includes('360/450분')));
 assert.equal(youth.loan,null);
+assert(!seasonLoans(s).some(r=>r.id===youth.id),'returned loans clear on rollover');
 s.week=s.totalWeeks; assert(G.nextSeason(s));
 assert.equal(penaltyEntries(s).length,1,'penalty is paid only once');
 
@@ -42,21 +45,48 @@ summer.week=summer.totalWeeks;
 const summerOffer=G.loanOffers(summer,prospect.id,0,900)[0];
 assert(G.loanOut(summer,prospect.id,summerOffer.club,null,0,900,25).ok);
 assert(G.nextSeason(summer));
+const ongoing=seasonLoans(summer).find(r=>r.id===prospect.id);
+assert(ongoing&&ongoing.signedSeason===summer.season-1&&ongoing.stats.minutes===0);
 assert.equal(penaltyEntries(summer).length,0,'summer loan is not settled before its playing season');
 summer.week=summer.totalWeeks; assert(G.nextSeason(summer));
 assert.equal(penaltyEntries(summer).length,1);
 assert.equal(penaltyEntries(summer)[0].amount,Math.round(summerOffer.fee*.25*100)/100);
 assert(G.validSave(copy(summer)));
-const optionGame=G.newGame(45);
-const optionPlayer=G.roster(optionGame).find(p=>!p.loan&&G.canRelease(optionGame,p.id)&&G.loanOffers(optionGame,p.id,0,450).length);
-optionPlayer.contract=optionGame.season+4;
-const optionOffer=G.loanOffers(optionGame,optionPlayer.id,0,450)[0];
+const optionGame=G.newGame(42);
+const optionPlayer=optionGame.academy.find(p=>G.loanOffers(optionGame,p.id,0,450).some(o=>o.optionLimit>0));
+const optionOffer=G.loanOffers(optionGame,optionPlayer.id,0,450).find(o=>o.optionLimit>0);
+assert(optionOffer);
 assert(G.loanOut(optionGame,optionPlayer.id,optionOffer.club,1,0,450,40).ok);
+// This fixture skips weekly income and matches. Give the borrower funds and a vacancy for the permanent signing.
+optionGame.clubs[optionOffer.club].marketSpending.income+=100;
+for(const peer of G.roster(optionGame,optionOffer.club).filter(p=>p!==optionPlayer&&p.position===optionPlayer.position)){
+  require('./rating-helper.cjs').setRating(G,peer,40);
+}
+optionPlayer.salary=.1;
 optionPlayer.leagueStats={matches:3,starts:3,minutes:225,goals:0,assists:0,shots:0,onTarget:0,cleanSheets:0};
+const signed=seasonLoans(optionGame).find(r=>r.id===optionPlayer.id);
+assert(signed.price===1&&signed.signedWeek===0&&signed.boughtWeek===null&&signed.stats.minutes===225);
 optionGame.week=optionGame.totalWeeks;
 G.aiContractMarket(optionGame);
 assert.equal(optionPlayer.loan,null,'AI exercises the agreed purchase option');
 assert(optionGame.loanDecisions.some(d=>d.player===optionPlayer.id&&d.decision==='accepted'&&d.loanMinutes===225));
 assert.equal(penaltyEntries(optionGame).length,1,'summer option purchase must settle an unmet promise');
 assert.equal(penaltyEntries(optionGame)[0].amount,Math.round(optionOffer.fee*.4*100)/100);
+optionPlayer.leagueStats.minutes+=90;
+const reloaded=G.importSave(copy(optionGame));assert(reloaded);
+const completed=seasonLoans(reloaded).filter(r=>r.id===optionPlayer.id);
+assert.equal(completed.length,1);
+assert(completed[0].stats.matches===3&&completed[0].stats.minutes===225&&completed[0].boughtWeek===optionGame.totalWeeks);
+assert.equal(completed[0].live.stats.minutes,315);
+assert.equal(completed[0].live.ovr,G.ovr(G.player(reloaded,optionPlayer.id)));
+assert.equal(completed[0].afterSale.minutes,90);
+assert.equal(completed[0].live.attributes.length,Object.keys(G.DETAILS).length);
+const old=copy(optionGame);
+delete old.loanDecisions.find(d=>d.player===optionPlayer.id).loanRecord;
+const legacy=seasonLoans(old).find(r=>r.id===optionPlayer.id);
+assert(legacy.signedWeek===0&&legacy.stats.minutes===225&&legacy.stats.matches===undefined);
+assert.equal(legacy.afterSale,null);assert.equal(legacy.live.stats.minutes,315);
+assert(G.nextSeason(reloaded));
+assert(!seasonLoans(reloaded).some(r=>r.id===optionPlayer.id));
+console.log('PASS: signed option, finalized loan statistics, legacy record, rollover and continuing summer loan');
 console.log('PASS: negotiated loan penalty settles once at contract end, with full-season and summer timing');

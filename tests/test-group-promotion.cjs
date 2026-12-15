@@ -26,6 +26,12 @@ const reserveParentClub = G.reserveParent(s, reserve);
 reserve.pts = 999; reserveParentClub.pts = 999;
 
 s.week = s.totalWeeks;
+// Season-end deals can release or transfer starters before their old club plays a promotion tie.
+const playoffClub = s.clubs[[...playoffField][0]];
+const [released, transferred] = playoffClub.lineup.slice(0, 2).map(id => G.player(s, id));
+released.club = -1;
+transferred.club = 0;
+const replacementKeeper = G.autoLineup(s, playoffClub.id)[0];
 assert(G.nextSeason(s));
 const moved = (from, promoted) => s.promotionNews.filter(n => n.from === names.get(from) && n.promoted === promoted).map(n => n.club);
 const up = moved(es3, true);
@@ -37,6 +43,10 @@ const esPlayoffs = s.promotionPlayoffs.filter(t => t.league === names.get(es3));
 assert.equal(esPlayoffs.filter(t => t.round === 'semifinal').length, 4);
 assert.equal(esPlayoffs.filter(t => t.round === 'final').length, 2);
 assert(esPlayoffs.every(t => playoffField.has(t.high) && playoffField.has(t.low)));
+assert(playoffClub.recordPlayers[replacementKeeper].apps >= 2, 'the replacement plays both legs');
+assert.equal(playoffClub.recordPlayers[released.id], undefined);
+assert.equal(playoffClub.recordPlayers[transferred.id], undefined);
+assert.equal(s.clubs[0].recordPlayers?.[transferred.id], undefined, 'a former club cannot earn appearances for the new club');
 assert(!s.promotionNews.some(n => n.club === reserve.id && n.promoted), `${reserve.name} stays below ${reserveParentClub.name}`);
 
 // Every grouped league promotes its rule's number of clubs, and no league changes size.

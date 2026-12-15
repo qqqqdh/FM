@@ -7,6 +7,8 @@ const s = G.newGame(42);
 G.playWeek(s);
 const loans = s.transfers.filter(t => t.text.startsWith('[AI 임대]'));
 assert(loans.length > 0, 'eligible AI clubs can arrange loans without a global quota');
+assert(loans.some(t=>t.fromTier===3 && t.toTier===2),'a third-division player can earn a second-division loan');
+assert(loans.some(t=>t.fromTier<t.toTier),'a downward placement remains available');
 for (const t of loans) {
   const p = G.player(s,t.player);
   assert(t.from > 0 && t.to > 0 && t.from !== t.to);

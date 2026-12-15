@@ -5,7 +5,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-const files = new Set(['index.html', 'style.css', 'world.js', 'engine.js', 'manager.js', 'app.js', 'sw.js', 'manifest.webmanifest', 'icons/touchline.svg', 'icons/icon-192.png', 'icons/icon-512.png']);
+const files = new Set(['index.html', 'style.css', 'world.js', 'engine.js', 'season-worker.js', 'manager.js', 'career-storage.js','youth-office-actions.js', 'youth-office.html', 'youth-office.css', 'youth-office.js', 'youth-office-worker.js', 'app.js', 'sw.js', 'manifest.webmanifest', 'icons/touchline.svg', 'icons/icon-192.png', 'icons/icon-512.png']);
 const types = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.webmanifest':'application/manifest+json', '.svg':'image/svg+xml', '.png':'image/png' };
 const server = http.createServer((req,res) => {
   const file = req.url === '/' ? 'index.html' : req.url.slice(1);
@@ -32,7 +32,31 @@ const server = http.createServer((req,res) => {
     await page.reload();
     await page.waitForFunction(() => document.querySelector('#save-state')?.textContent === '자동 저장됨');
     assert.equal(await page.evaluate(() => state.budget), budget + 1);
+    // A failed calculation must leave the original season available for another click.
+    await page.evaluate(() => {
+      state.careerSelected = true;
+      state.week = state.totalWeeks;
+      closeModal();
+      render();
+      window.originalWorker = Worker;
+      window.Worker = class { constructor() { throw new Error('worker startup failed'); } };
+    });
+    const advance = page.locator('.topbar [data-action="advance"]');
+    await advance.click();
+    await page.waitForFunction(() => !seasonStarting && document.querySelector('#toast').textContent.includes('worker startup failed'));
+    assert.deepEqual(await page.evaluate(() => [state.season, state.week, state.budget]), [2026, 40, budget + 1]);
+    await page.evaluate(() => { window.Worker = window.originalWorker; });
+    const workerStarted = page.waitForEvent('worker');
+    await advance.click();
+    await workerStarted;
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => previewMatch());
+    assert.equal(await page.locator('#modal').evaluate(d => d.open), true);
+    await page.waitForFunction(() => !seasonStarting && state.season === 2027 && saveStatus === '자동 저장됨', null, {timeout:60000});
+    await page.reload();
+    await page.waitForFunction(() => state?.season === 2027 && saveStatus === '자동 저장됨');
+    assert.equal(await page.evaluate(() => state.week), 0);
     assert.deepEqual(errors, []);
-    console.log('PASS: PWA installs a service worker, loads offline, and retains its save');
+    console.log('PASS: offline season transition, failure retry, duplicate input and saved season reload');
   } finally { await browser.close(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; server.close(); });
