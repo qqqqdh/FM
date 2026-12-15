@@ -2671,21 +2671,49 @@
     recordTransfer(s,p,{text,season:s.season,week:s.week,from:0,to:offer.club,fee:offer.fee,player:p.id});s.news.unshift({title:'임대 계약 체결',text,type:'transfer',week:s.week});fixLineups(s,academy?s.clubs[offer.club]:null);
     return {ok:true,message:text};
   }
-  const youthMacroFreeAgent=p=>p.club===-1&&!p.retired&&p.age<=23&&ovr(p)>=80;
-  const youthMacroLoanCandidate=p=>p.club===-2&&!p.loan&&(p.potential<=90||p.age===23);
-  const youthMacroLoanMinutes=1350;
+  const defaultYouthRules=Object.freeze({
+    faEnabled:true,faMaxAge:23,faMinOvr:80,faMinPotential:1,
+    loanEnabled:true,loanMode:'either',loanMaxPotential:90,loanAge:23,
+    loanMinutes:1350,loanWageShare:0,requireOption:true
+  });
+  function validYouthRules(r) {
+    if(!r || typeof r!=='object' || Array.isArray(r) || Object.keys(r).length!==Object.keys(defaultYouthRules).length ||
+      !Object.keys(defaultYouthRules).every(k=>Object.hasOwn(r,k)))return false;
+    const within=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;
+    return ['faEnabled','loanEnabled','requireOption'].every(k=>typeof r[k]==='boolean')
+      && within(r.faMaxAge,15,23) && within(r.faMinOvr,1,MAX_OVR) && within(r.faMinPotential,1,MAX_OVR)
+      && ['either','both','potential','age'].includes(r.loanMode) && within(r.loanAge,15,23)
+      && within(r.loanMaxPotential,1,MAX_OVR) && within(r.loanMinutes,0,1800) && within(r.loanWageShare,0,100);
+  }
+  function matchesYouthFA(p,r) {
+    return r.faEnabled && p.club===-1 && !p.retired && p.age<=r.faMaxAge && p.potential>=r.faMinPotential && ovr(p)>=r.faMinOvr;
+  }
+  function matchesYouthLoan(p,r) {
+    if(!r.loanEnabled || p.club!==-2 || p.loan)return false;
+    const potential=p.potential<=r.loanMaxPotential,age=p.age===r.loanAge;
+    switch(r.loanMode) {
+      case 'age':return age;
+      case 'potential':return potential;
+      case 'both':return potential&&age;
+      default:return potential||age;
+    }
+  }
+  function youthMacroTargets(s) {
+    const r=s.youthMacroRules||defaultYouthRules;
+    return {free:s.players.filter(p=>matchesYouthFA(p,r)),eligible:s.academy.filter(p=>matchesYouthLoan(p,r))};
+  }
   function runYouthMacro(s) {
     if(s.pending || reserveName(s.clubs[0].name)) return {ok:false,message:'경기 종료 후 자체 유스가 있는 구단에서 실행할 수 있습니다.'};
-    const summary={season:s.season,week:s.week,summerWeek:s.summerWeek||0,signed:0,loaned:0,skipped:0,waiting:0,recent:[]};
+    const rules=s.youthMacroRules||defaultYouthRules;
+    const summary={season:s.season,week:s.week,summerWeek:s.summerWeek||0,signed:0,loaned:0,loanedWithOption:0,loanMinutes:rules.loanMinutes,skipped:0,waiting:0,recent:[]};
     const remember=text=>{summary.recent.unshift(text);summary.recent.length=Math.min(summary.recent.length,6);};
-    const free=s.players.filter(youthMacroFreeAgent)
-      .sort((a,b)=>b.potential-a.potential || ovr(b)-ovr(a) || a.id-b.id);
-    const eligible=s.academy.filter(youthMacroLoanCandidate);
+    const {free,eligible}=youthMacroTargets(s);
+    free.sort((a,b)=>b.potential-a.potential || ovr(b)-ovr(a) || a.id-b.id);
     function signFreeAgent(p) {
       const result=deal(s,p.id,0,null,false,wageDemand(s,p).salary,null,true);
       if(!result.ok){summary.skipped++;return;}
       summary.signed++;remember(s.transfers[0].text);
-      if(youthMacroLoanCandidate(p))eligible.push(p);
+      if(matchesYouthLoan(p,rules))eligible.push(p);
     }
     withMarketMemo(()=>free.forEach(signFreeAgent));
     const open=windowOpen(s);
@@ -2694,22 +2722,23 @@
     // A borrower may release a player to make room. Handle that new FA in this run too.
     for(const p of eligible) {
       if(!open){summary.waiting++;summary.waitingReasons.closed++;continue;}
-      const offers=withMarketMemo(()=>marketLoanOffers(s,p.id,0,youthMacroLoanMinutes,weeks));
-      const offer=offers.find(o=>o.purchasePrice>0);
+      const offers=withMarketMemo(()=>marketLoanOffers(s,p.id,rules.loanWageShare,rules.loanMinutes,weeks));
+      const offer=rules.requireOption?offers.find(o=>o.purchasePrice>0):offers[0];
       if(!offer){
         summary.waiting++;
         if(offers.length)summary.waitingReasons.noOption++;
         else summary.waitingReasons.noOffer++;
         continue;
       }
-      signLoanOffer(s,p,offer,offer.purchasePrice,0,youthMacroLoanMinutes,0);
+      signLoanOffer(s,p,offer,offer.purchasePrice??null,rules.loanWageShare,rules.loanMinutes,0);
+      if(offer.purchasePrice>0)summary.loanedWithOption++;
       summary.loaned++;remember(s.transfers[0].text);
       const released=offer.outgoing==null?null:player(s,offer.outgoing);
-      if(released&&youthMacroFreeAgent(released))withMarketMemo(()=>signFreeAgent(released));
+      if(released&&matchesYouthFA(released,rules))withMarketMemo(()=>signFreeAgent(released));
     }
     s.youthMacroLast=summary;
     s.news=s.news.slice(0,30);
-    return {ok:true,message:`FA 영입 ${summary.signed}명 · 옵션 임대 ${summary.loaned}명 · 임대 대기 ${summary.waiting}명`,...summary};
+    return {ok:true,message:`FA 영입 ${summary.signed}명 · 임대 ${summary.loaned}명 (옵션 포함 ${summary.loanedWithOption}명) · 임대 대기 ${summary.waiting}명`,...summary};
   }
   function loanStat(s,p,key) {
     const loan=p.loan;
@@ -4283,6 +4312,7 @@
   function validSave(s) {
     try {
       if(s.youthMacroEnabled!==undefined && typeof s.youthMacroEnabled!=='boolean')return false;
+      if(s.youthMacroRules!==undefined && !validYouthRules(s.youthMacroRules))return false;
       if(s.youthMacroLast!==undefined) {
         const r=s.youthMacroLast;
         if(!r || !['season','week','summerWeek','signed','loaned','skipped','waiting'].every(k=>Number.isInteger(r[k])&&r[k]>=0) ||
@@ -4478,7 +4508,10 @@
   api.CLUB_LEGEND_RULE = CLUB_LEGEND_RULE;
   api.rawOvr = rawOvr;
   api.runYouthMacro = runYouthMacro;
-  api.youthMacroFreeAgent = youthMacroFreeAgent;
+  api.youthMacroFreeAgent = p=>matchesYouthFA(p,defaultYouthRules);
+  api.youthMacroTargets = youthMacroTargets;
+  api.defaultYouthRules = defaultYouthRules;
+  api.validYouthRules = validYouthRules;
   api.countryFinanceScale = countryFinanceScale;
   api.seasonSteps = seasonSteps;
   api.legacyOvr = legacyOvr;

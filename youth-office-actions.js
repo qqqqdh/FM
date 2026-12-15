@@ -5,18 +5,24 @@ const officeChannelName='touchline-youth-office-v1';
 function officeOverview(s,revision) {
   if(!s?.careerSelected)return null;
   const result=s.youthMacroLast;
+  const {free,eligible}=FM.youthMacroTargets(s);
   return {name:s.clubs[0].name,season:s.season,week:s.week,total:s.totalWeeks,summer:s.summerWeek||0,
     revision,enabled:s.youthMacroEnabled===true,hasAcademy:!FM.reserveName(s.clubs[0].name),pending:!!s.pending,
-    budget:s.budget,open:FM.windowOpen(s),free:s.players.filter(FM.youthMacroFreeAgent).length,
-    academy:s.academy.length,eligible:s.academy.filter(p=>!p.loan&&(p.potential<=90||p.age===23)).length,
+    budget:s.budget,open:FM.windowOpen(s),free:free.length,academy:s.academy.length,eligible:eligible.length,
+    rules:s.youthMacroRules||FM.defaultYouthRules,defaultRules:FM.defaultYouthRules,
     away:s.players.filter(p=>p.loan?.academy&&p.loan.owner===0&&p.loan.purchasePrice>0).length,
     result,moves:result?.recent||[]};
 }
 function officeMutation(s,action,value) {
   if(!s?.careerSelected)throw new Error('먼저 커리어를 열어 주세요.');
   if(s.pending)throw new Error('게임에서 진행 중인 경기를 마친 뒤 실행해 주세요.');
-  if(action==='auto'||action==='run') {
+  if(action==='auto'||action==='run'||action==='rules') {
     if(FM.reserveName(s.clubs[0].name))throw new Error('이 구단은 자체 유스를 운영하지 않습니다.');
+    if(action==='rules') {
+      if(!FM.validYouthRules(value))throw new Error('매크로 조건의 값과 허용 범위를 확인해 주세요.');
+      s.youthMacroRules={...value};
+      return '매크로 조건을 저장했습니다. 다음 실행부터 적용됩니다.';
+    }
     if(action==='auto') {
       s.youthMacroEnabled=value===true;
       return s.youthMacroEnabled?'다음 주부터 매크로를 자동 실행합니다.':'자동 실행을 껐습니다.';

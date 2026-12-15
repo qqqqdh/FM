@@ -852,7 +852,7 @@ function gameOfficeRequest(request) {
       if(imported) {
         state=imported;page='overview';viewedLeague=0;marketLeague='ALL';message='커리어를 가져왔습니다.';
       } else message=officeMutation(state,action,value);
-      if(action!=='auto')closeModal();
+      if(action!=='auto'&&action!=='rules')closeModal();
       render();
       if(!await save())throw new Error('게임에서 저장을 완료하지 못했습니다. 게임 창의 저장 상태를 확인해 주세요.');
       return reply(true,message);
