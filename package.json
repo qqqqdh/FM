@@ -1,6 +1,6 @@
 {
   "name": "touchline",
-  "version": "0.3.15",
+  "version": "0.3.16",
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
