@@ -772,6 +772,7 @@
         p.history?.forEach(h => { if (h.cleanSheets !== undefined) h.cleanSheets = 0; });
       }
     });
+    initializeClubRecords(s);
     if(!s.pending&&enforceU23Age(s))fixLineups(s);
     // 0.2 moved OVR onto the fifteen attributes. Shift each potential by the player's OVR change once, before the
     // potential cap runs, so growth room is preserved and nobody loses ability in the switch.
@@ -1043,6 +1044,131 @@
       return ranked.filter(c => ids.has(c.id));
     });
   }
+  function seasonRecord(s, c, rank, group) {
+    const { played, wins, draws, losses, gf, ga, pts } = c;
+    return { season:s.season, league:s.leagues[c.league].name, group, rank, played, wins, draws, losses, gf, ga, pts };
+  }
+
+  function addClubStats(club, p, season, apps, goals, assists, sheets) {
+    const book = club.recordPlayers ||= {};
+    const row = book[p.id] ||= { name:p.name, pos:p.pos, first:season, last:season, seasons:0, apps:0, goals:0, assists:0, sheets:0 };
+    if (!row.seasons || season > row.last) row.seasons++;
+    row.last = season;
+    row.apps += apps;
+    row.goals += goals;
+    row.assists += assists;
+    row.sheets += sheets;
+  }
+
+  function recordClubAppearance(s, match, p, stats) {
+    const conceded = p.club === match.h ? match.ag : match.hg;
+    const sheet = p.pos === 'GK' && stats.minutes >= 60 && conceded === 0;
+    addClubStats(s.clubs[p.club], p, s.season, 1, stats.goals || 0, stats.assists || 0, Number(sheet));
+  }
+
+  function restoreClubSeasons(s) {
+    const years = new Map();
+    function year(season) {
+      if (!years.has(season)) years.set(season, { staff:new Map(), moves:[] });
+      return years.get(season);
+    }
+    for (const r of s.directorSeasons || []) year(r.season).staff.set(r.club, r);
+    for (const r of s.coachSeasons || []) year(r.season).staff.set(r.club, r);
+    for (const r of s.promotionHistory || []) year(r.season).moves.push(r);
+    for (const c of s.clubs) if (c.lastSeason) year(c.lastSeason.season);
+    const leagues = new Map(s.leagues.map(l => [l.name, l]));
+    const membership = s.clubs.map(c => s.leagues[c.league].name);
+    for (const season of [...years.keys()].filter(y => y < s.season).sort((a,b) => b-a)) {
+      const { staff, moves } = years.get(season);
+      for (const move of moves) membership[move.club] = move.from;
+      const mine = membership[0], peers = s.clubs.filter(c => membership[c.id] === mine);
+      const league = leagues.get(mine);
+      // Only fill the manager's missing rank if every other place in a single table is accounted for.
+      if (!s.clubs[0].lastSeason || s.clubs[0].lastSeason.season !== season) {
+        const others = peers.slice(1).map(c => staff.get(c.id));
+        if (league && !league.groupSizes?.length && others.length && others.every(r => r?.leagueSize === peers.length && r.rank >= 1 && r.rank <= peers.length)) {
+          const ranks = new Set(others.map(r => r.rank));
+          if (ranks.size === others.length) staff.set(0, { rank:peers.findIndex((_, i) => !ranks.has(i+1)) + 1, inferred:true });
+        }
+      }
+      for (const c of s.clubs) {
+        const last = c.lastSeason?.season === season ? c.lastSeason : null;
+        const r = last || staff.get(c.id);
+        if (!r) continue;
+        const name = membership[c.id], historicLeague = leagues.get(name);
+        const row = { season, league:name, rank:r.rank };
+        if (historicLeague?.groupSizes?.length > 1) row.grouped = true;
+        if (r.inferred) row.inferred = true;
+        for (const k of ['played','pts','ga']) if (Number.isInteger(r[k])) row[k] = r[k];
+        (c.recordSeasons ||= []).push(row);
+      }
+    }
+  }
+
+  function initializeClubRecords(s) {
+    if (s.clubRecordsStart) return;
+    restoreClubSeasons(s);
+    // A legacy player-season has only one club field, even if the player had several spells.
+    const moved = new Map();
+    for (const t of s.transfers || []) {
+      if (!moved.has(t.season)) moved.set(t.season, new Set());
+      moved.get(t.season).add(t.player);
+      if (t.swapPlayer != null) moved.get(t.season).add(t.swapPlayer);
+    }
+    function restore(p, season, cid, apps, goals, assists, sheets) {
+      if (!s.clubs[cid] || moved.get(season)?.has(p.id)) return;
+      if (apps || goals || assists || sheets) addClubStats(s.clubs[cid], p, season, apps, goals, assists, p.pos === 'GK' ? sheets : 0);
+    }
+    for (const pool of [s.players, s.academy, s.aiAcademy, s.retiredPlayers]) {
+      for (const p of pool || []) {
+        for (const h of (p.history || []).slice().sort((a,b) => a.season-b.season)) {
+          if (h.season < s.season) restore(p, h.season, h.club, h.appearances || 0, (h.goals || 0) + (h.cupGoals || 0), h.assists || 0, h.cleanSheets || 0);
+        }
+        if (!p.retired) restore(p, s.season, p.currentSeasonClub ?? p.club, p.appearances || 0, (p.goals || 0) + (p.cupGoals || 0), p.leagueStats?.assists || 0, p.leagueStats?.cleanSheets || 0);
+      }
+    }
+    s.clubRecordsStart = { season:s.season, week:s.week, legacy:s.season > 2026 || s.week > 0 || !!s.results?.length || !!s.cupResults?.length };
+  }
+
+  function clubRecords(s, cid) {
+    const c = s.clubs[cid];
+    const honors = (s.honors || []).filter(h => h.winner === cid);
+    const moves = (s.promotionHistory || []).filter(m => m.club === cid);
+    const seasons = new Map((c.recordSeasons || []).map(r => [r.season, { ...r }]));
+    const position = leaguePosition(s, cid);
+    seasons.set(s.season, { ...seasonRecord(s, c, c.played ? position.rank : null, position.group), current:true });
+    for (const r of [...moves, ...honors]) if (!seasons.has(r.season)) seasons.set(r.season, {season:r.season});
+    for (const m of moves) {
+      const row = seasons.get(m.season);
+      row.league ??= m.from;
+      row.move = m;
+    }
+    for (const h of honors) (seasons.get(h.season).cups ||= []).push(h.competition);
+    const players = Object.entries(c.recordPlayers || {}).map(([id, r]) => ({ id:Number(id), ...r }));
+    const legends = players.filter(r => r.seasons >= 3 && (r.apps >= 100 || r.goals >= 50 || r.assists >= 40 || r.sheets >= 40))
+      .sort((a,b) => b.apps-a.apps || b.seasons-a.seasons || a.id-b.id);
+    return { seasons:[...seasons.values()].sort((a,b) => b.season-a.season), players, legends };
+  }
+
+  function validClubRecords(s) {
+    const start = s.clubRecordsStart;
+    if (start === undefined) return s.clubs.every(c => c.recordPlayers === undefined && c.recordSeasons === undefined);
+    const year = n => Number.isSafeInteger(n) && n >= 2026 && n <= s.season;
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    if (!start || !year(start.season) || !count(start.week) || typeof start.legacy !== 'boolean') return false;
+    return s.clubs.every(c => {
+      const seasons = c.recordSeasons ?? [];
+      if (!Array.isArray(seasons) || new Set(seasons.map(r => r.season)).size !== seasons.length) return false;
+      if (seasons.some(r => !year(r.season) || r.season >= s.season || typeof r.league !== 'string' || !count(r.rank) || r.rank < 1 ||
+        (r.group != null && (!count(r.group) || r.group < 1)) || ['played','wins','draws','losses','gf','ga','pts'].some(k => r[k] !== undefined && !count(r[k])))) return false;
+      const book = c.recordPlayers ?? {};
+      return typeof book === 'object' && !Array.isArray(book) && Object.entries(book).every(([id,r]) =>
+        /^[1-9]\d*$/.test(id) && typeof r.name === 'string' && ['GK','DF','MF','FW'].includes(r.pos) &&
+        year(r.first) && year(r.last) && r.first <= r.last && count(r.seasons) && r.seasons >= 1 && r.seasons <= r.last-r.first+1 &&
+        ['apps','goals','assists','sheets'].every(k => count(r[k])));
+    });
+  }
+
   // A club's place is counted inside its regional group; single-table leagues have one group.
   function leaguePosition(s, cid) {
     const groups = leagueGroups(s, s.clubs[cid].league), gi = groups.findIndex(g => g.some(c => c.id === cid));
@@ -1597,6 +1723,7 @@
   function applyMatch(s, m, squads) {
     for(const [id,record] of Object.entries(m.playerStats||{})) {
       const p=player(s,id); if(!p||!record.minutes)continue;
+      recordClubAppearance(s, m, p, record);
       const stats=p.leagueStats ||= emptyLeagueStats(); stats.matches++;
       const minutesBefore=stats.minutes;
       for(const key of ['starts','minutes','goals','assists','shots','onTarget'])stats[key]+=record[key]||0;
@@ -2811,7 +2938,14 @@
     for (const club of s.clubs.slice(1)) if (hasOpening(club)) expected.set(club.id,club.openingExpectedRank);
     // Ranks and sizes are per regional group, matching how grouped leagues promote and relegate.
     const groupSize = new Map();
-    s.leagues.forEach((l, li) => leagueGroups(s, li).forEach(group => group.forEach((c, i) => { groupSize.set(c.id, group.length); c.lastSeason = { season: s.season, league: li, rank: i + 1, played: c.played, pts: c.pts, ga: c.ga }; })));
+    s.leagues.forEach((league, li) => {
+      const groups = leagueGroups(s, li);
+      groups.forEach((group, gi) => group.forEach((c, i) => {
+        groupSize.set(c.id, group.length);
+        c.lastSeason = { season: s.season, league: li, rank: i + 1, played: c.played, pts: c.pts, ga: c.ga };
+        (c.recordSeasons ||= []).push(seasonRecord(s, c, i + 1, groups.length > 1 ? gi + 1 : null));
+      }));
+    });
     s.reserveSeasons ||= [];
     // Older, partly played saves have only season-end totals and are marked separately.
     for(const club of s.clubs.filter(c=>reserveName(c.name))){
@@ -3175,7 +3309,11 @@
           winners.push(winner); m.winner = winner;
         }
         m.events.forEach(e => { const p = player(s, e.player); p.cupGoals = (p.cupGoals || 0) + 1; });
-        Object.entries(m.playerStats || {}).forEach(([id, stats]) => { const p = player(s, id); p.cupMinutes = (p.cupMinutes || 0) + stats.minutes; });
+        Object.entries(m.playerStats || {}).forEach(([id, stats]) => {
+          const p = player(s, id);
+          p.cupMinutes = (p.cupMinutes || 0) + stats.minutes;
+          if (stats.minutes > 0) recordClubAppearance(s, m, p, stats);
+        });
         for (const cid of [h, a]) Object.keys(m.playerStats).forEach(id => { const p = player(s, id); if (p.club === cid) p.fitness = clamp(p.fitness - (4 + s.clubs[cid].tactics.press) * m.playerStats[id].minutes / 90, 35, 100); });
         if (h === 0 || a === 0) {
           const myGoals = h === 0 ? m.hg : m.ag, oppGoals = h === 0 ? m.ag : m.hg;
@@ -3259,16 +3397,30 @@
   const promotable = (s, club, tier, movements) => { const parent = reserveParent(s, club); return reserveMinTier(s, club) <= tier && (!parent || projectedTier(s, parent, movements) < tier); };
   const mustDrop = (s, club, tier, movements) => { const parent = reserveParent(s, club); return reserveMinTier(s, club) > tier || !!parent && projectedTier(s, parent, movements) >= tier; };
   const PLAYOFF_ROUNDS = ['final', 'semifinal', 'quarterfinal', 'round16', 'round32'];
+  function recordPlayoffLeg(s, match, overtime) {
+    if (overtime) {
+      match = { ...match, hg:match.hg+overtime.hg, ag:match.ag+overtime.ag, playerStats:{...match.playerStats} };
+      for (const [id, more] of Object.entries(overtime.playerStats)) {
+        const before = match.playerStats[id];
+        match.playerStats[id] = { minutes:(before?.minutes || 0)+more.minutes, goals:(before?.goals || 0)+more.goals, assists:(before?.assists || 0)+more.assists };
+      }
+    }
+    for (const [id, stats] of Object.entries(match.playerStats)) {
+      if (stats.minutes > 0) recordClubAppearance(s, match, player(s,id), stats);
+    }
+  }
   function promotionTie(s, squads, high, low, round, league) {
     const first = simulateManaged(s, low.club.id, high.club.id, squads);
     const second = simulateManaged(s, high.club.id, low.club.id, squads);
     const aggregateHigh = first.ag + second.hg, aggregateLow = first.hg + second.ag;
-    let extra = [0, 0], decider = 'aggregate';
+    let extra = [0, 0], decider = 'aggregate', overtime;
     if (aggregateHigh === aggregateLow) {
-      const overtime = simulate(s, high.club.id, low.club.id, 1 / 3, 90);
+      overtime = simulate(s, high.club.id, low.club.id, 1 / 3, 90);
       extra = [overtime.hg, overtime.ag];
       decider = extra[0] === extra[1] ? high.rank === low.rank ? 'penalties' : 'higher_rank' : 'extra_time';
     }
+    recordPlayoffLeg(s, first);
+    recordPlayoffLeg(s, second, overtime);
     const winner = aggregateHigh + extra[0] > aggregateLow + extra[1] ? high : aggregateHigh + extra[0] < aggregateLow + extra[1] ? low : decider === 'penalties' && rng(s) < .5 ? low : high;
     s.promotionPlayoffs.push({season:s.season, round, high:high.club.id, low:low.club.id, first:[first.hg,first.ag], second:[second.hg,second.ag], extra, winner:winner.club.id, decider, league:s.leagues[league].name});
     return winner;
@@ -3820,6 +3972,7 @@
   }
   function validSave(s) {
     try {
+      if (!validClubRecords(s)) return false;
       if(s.leagues.some(l=>l.prestige!==undefined && (!Number.isFinite(l.prestige)||Math.abs(l.prestige)>8)))return false;
       if(s.competitions.some(c=>c.qualifyingTiers!==undefined && (c.kind!=='lower-continental'||!Array.isArray(c.qualifyingTiers)||c.qualifyingTiers.length!==c.participants.length||c.qualifyingTiers.some(t=>t!==3&&t!==4))))return false;
       if(!validDirectors(s)||!validTransferAuctions(s))return false;
@@ -3983,6 +4136,7 @@
   api.agingLoss = agingLoss;
   api.injuryDuration = injuryDuration;
   api.leaguePosition = leaguePosition;
+  api.clubRecords = clubRecords;
   api.rawOvr = rawOvr;
   api.seasonSteps = seasonSteps;
   api.legacyOvr = legacyOvr;

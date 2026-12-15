@@ -91,6 +91,61 @@ let toastTimer;
 function toast(message) { $('#toast').textContent = message; $('#toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('show'), 4500); }
 function dateLabel() { const d = new Date(Date.UTC(state.season, 7, 8 + (state.week + (state.summerWeek || 0)) * 7 + (state.weekSlot||0)*3)); return `${d.getUTCFullYear()}. ${String(d.getUTCMonth() + 1).padStart(2, '0')}. ${String(d.getUTCDate()).padStart(2, '0')}`; }
 const titles = { overview: ['감독실', '한눈에 보는 우리 팀의 오늘.'], squad: ['스쿼드', '최고의 열한 명을 찾아보세요.'], tactics: ['전술 보드', '당신의 철학이 경기를 바꿉니다.'], market: ['이적시장', '다음 승리를 위한 한 수.'], scouting: ['스카우팅', '숫자 너머에 숨어 있는 가능성.'], training: ['훈련 & 의료', '매일의 훈련이 경기력의 차이를 만듭니다.'], youth: ['유소년 아카데미', '우리 팀의 미래가 자라는 곳.'], office: ['구단 운영', '구단의 미래를 위한 책임 있는 선택.'], league: ['리그 센터', '1부의 정상부터 4부의 도전까지.'], cups: ['컵 & 유럽대항전', '국경을 넘어, 가장 큰 무대로.'] };
+titles.records = ['구단 기록실', '시즌 성적과 선수들이 구단에 남긴 기록을 살펴보세요.'];
+let recordClubId = 0, recordTab = 'seasons', recordSort = 'goals', recordLimit = 25;
+const recordMetrics = { goals:'골', assists:'도움', apps:'출장', sheets:'무실점' };
+function openClubRecords(cid) {
+  if ($('#modal').open) closeModal();
+  recordClubId = cid;
+  recordTab = 'seasons';
+  recordSort = 'goals';
+  recordLimit = 25;
+  page = 'records';
+  selectedSlot = null;
+  render();
+  window.scrollTo(0, 0);
+}
+function recordSeasonTable(seasons) {
+  const rows = seasons.map(r => {
+    const place = r.rank == null ? '—' : `${r.group ? r.group+'조 ' : r.grouped ? '조 ' : ''}${r.rank}위${r.inferred ? '*' : ''}`;
+    const notes = [...(r.cups || [])].map(name => esc(name)+' 우승');
+    if (r.move) notes.push(`${r.move.promoted ? '승격' : '강등'} → ${esc(r.move.to)}`);
+    if (!r.current && r.rank === 1) notes.unshift(r.group || r.grouped ? '조 1위' : '리그 우승');
+    const stats = ['played','wins','draws','losses','gf','ga','pts'].map(k => `<td>${r[k] ?? '—'}</td>`).join('');
+    return `<tr><th scope="row">${r.season}${r.current ? '<small>현재 시즌</small>' : ''}</th><td>${esc(r.league || '—')}</td><td>${place}</td>${stats}<td>${notes.join('<br>') || '—'}</td></tr>`;
+  });
+  return `<div class="table-wrap record-scroll" tabindex="0" aria-label="시즌별 구단 성적"><table class="record-table"><thead><tr><th>시즌</th><th>리그</th><th>순위</th><th>경기</th><th>승</th><th>무</th><th>패</th><th>득점</th><th>실점</th><th>승점</th><th>우승·승강</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>${seasons.some(r => r.inferred) ? '<p class="record-note">* 같은 리그의 다른 모든 구단 최종 순위로 복원한 순위입니다.</p>' : ''}`;
+}
+function recordPlayerCell(r) {
+  const p = G.player(state, r.id);
+  const youth = !p && state.academy.some(q => q.id === r.id);
+  const name = esc(r.name);
+  const link = p || youth ? `<button class="player-name" ${youth ? 'data-youth-profile' : 'data-profile'}="${r.id}">${name}</button>` : name;
+  const status = p?.retired ? '은퇴' : p?.club === recordClubId ? '현 소속' : p?.club >= 0 ? state.clubs[p.club].name : p?.club === -1 ? '자유 계약' : youth ? '유스' : '';
+  return `${link}<small>${esc(r.pos)}${status ? ' · '+esc(status) : ''}</small>`;
+}
+function recordPlayerTable(players, legends) {
+  const sorted = legends ? players : [...players].filter(r => r[recordSort] > 0).sort((a,b) => b[recordSort]-a[recordSort] || b.apps-a.apps || a.id-b.id);
+  const filters = Object.entries(recordMetrics).map(([key,label]) => `<button data-record-sort="${key}" aria-pressed="${recordSort===key}">${label}</button>`).join('');
+  const intro = legends ? '<p class="record-note">3시즌 이상 출전하고 통산 100경기, 50골, 40도움, 골키퍼 무실점 40경기 중 하나를 달성한 선수입니다. 최다 출장 순으로 표시합니다.</p>' : `<div class="record-filters" aria-label="순위 기준">${filters}</div>`;
+  if (!sorted.length) return intro + `<p class="record-empty">${legends ? '아직 선정 기준을 달성한 선수가 없습니다.' : '이 항목에 기록된 선수가 없습니다.'}</p>`;
+  let place = 0;
+  const rows = sorted.slice(0, recordLimit).map((r,i) => {
+    if (!i || r[recordSort] !== sorted[i-1][recordSort]) place = i+1;
+    const reasons = [r.apps>=100 && '100경기 출장',r.goals>=50 && '50골',r.assists>=40 && '40도움',r.sheets>=40 && '무실점 40경기'].filter(Boolean);
+    return `<tr>${legends ? '' : '<td>'+place+'</td>'}<td>${recordPlayerCell(r)}</td><td>${r.seasons}시즌<small>${r.first}–${r.last}</small></td>${Object.keys(recordMetrics).map(k => `<td class="${!legends && k===recordSort ? 'record-value' : ''}">${k==='sheets' && r.pos!=='GK' ? '—' : r[k]}</td>`).join('')}${legends ? '<td>'+reasons.join(' · ')+'</td>' : ''}</tr>`;
+  });
+  return intro + `<div class="table-wrap record-scroll" tabindex="0" aria-label="구단 통산 선수 기록"><table class="record-table"><thead><tr>${legends ? '' : '<th>순위</th>'}<th>선수</th><th>출전 시즌</th><th>골</th><th>도움</th><th>출장</th><th>무실점</th>${legends ? '<th>선정 기록</th>' : ''}</tr></thead><tbody>${rows.join('')}</tbody></table></div>${sorted.length>recordLimit ? '<button class="secondary record-more" data-record-more>선수 더 보기</button>' : ''}`;
+}
+function clubRecordsPage() {
+  const c = state.clubs[recordClubId], { seasons, players, legends } = G.clubRecords(state, c.id);
+  const titlesWon = seasons.filter(r => !r.current && r.rank===1 && !r.group && !r.grouped).length;
+  const cups = seasons.reduce((n,r) => n+(r.cups?.length || 0),0);
+  const tabs = [['seasons','역대 성적'],['players','통산 선수 기록'],['legends','구단 레전드']];
+  const start = state.clubRecordsStart;
+  const legacy = start?.legacy ? ` ${start.season}년 ${start.week}주차 이전은 세이브에서 복원한 수치입니다. 구버전 출장·도움·무실점은 리그 기록만 포함하며, 소속을 구분하기 어려운 이적 시즌의 선수 기록은 제외했습니다. 빈칸(—)은 확인할 수 없는 항목입니다.` : '';
+  return `<section class="panel club-records"><div class="records-identity">${badge(c.id)}<div><h2>${esc(c.name)}</h2><p>${esc(state.leagues[c.league].name)}</p></div><button class="secondary" data-club-roster="${c.id}">로스터 보기</button></div><div class="record-totals"><span>리그 우승 <b>${titlesWon}회</b></span><span>컵 우승 <b>${cups}회</b></span><span>구단 레전드 <b>${legends.length}명</b></span></div><div class="record-tabs" aria-label="기록 종류">${tabs.map(([key,label])=>`<button data-record-tab="${key}" aria-pressed="${recordTab===key}">${label}</button>`).join('')}</div>${recordTab==='seasons' ? recordSeasonTable(seasons) : recordPlayerTable(recordTab==='legends' ? legends : players, recordTab==='legends')}<p class="record-note">선수 기록은 이 커리어에서 해당 구단 소속으로 뛴 1군 리그·컵 경기 기준입니다.${legacy}</p></section>`;
+}
 function render() {
   const finished = state.week >= state.totalWeeks, leagueEnded = !remainingLeagueGames(), rank = G.leaguePosition(state, 0).rank, clubCount = state.clubs.length, leagueCount = state.leagues.length;
   $('#app').innerHTML = `<aside class="sidebar">
@@ -221,6 +276,7 @@ function clubRoster(id) {
   const coachChange=state.coachChanges?.filter(x=>x.club===club.id).at(-1);
   modal(`<span class="eyebrow">CLUB ROSTER</span><h2>${esc(club.name)} 로스터</h2><p class="modal-desc">${esc(state.leagues[club.league].name)} · ${club.id && club.style ? `단장 축구 철학 ${esc(club.style)} · ${esc(club.coachStyle || club.style)} 감독 (${club.coachSince || state.season}년 부임) · ` : ""}${club.tactics.formation} · ${squad.length}/25명<br>평균 OVR ${(squad.reduce((n,p)=>n+G.ovr(p),0)/Math.max(1,squad.length)).toFixed(1)} · 선수 주급 합계 ${G.payroll(state,club.id).toFixed(2)}억${club.id!==0?`<br>남은 시즌 영입 예산 ${capacity.budget.toFixed(2)}억 · 선수 1명 주급 한도 ${capacity.wage.toFixed(2)}억<br>기본 예산 ${capacity.baseBudget.toFixed(2)}억 + 이월액 ${capacity.carryover.toFixed(2)}억 + 수입 ${capacity.income.toFixed(2)}억 − 총지출 ${capacity.spent.toFixed(2)}억`:''}</p>${coachChange?`<p class="field-help">최근 감독 교체 ${coachChange.season}년 · 당시 ${coachChange.rank}위 / 기대 ${coachChange.expectedRank}위 · ${esc(coachChange.previousStyle)} → ${esc(coachChange.newStyle)} · 후보 ${coachChange.candidates.map(x=>`${esc(x.style)} ${x.score.toFixed(1)}`).join(", ")}</p>`:""}<p class="field-help">${Object.entries(G.clubFacilities(state, club.id)).map(([key,level])=>`${({training:'훈련',youth:'아카데미',recovery:'회복',stadium:'구장'})[key]} LV.${level}/${G.upgradeLimit('facilities',key)}`).join(' · ')}${club.id ? '<br>매 시즌 시설 한 곳 자동 개선 · 3·4부 경기장은 예산의 최대 50% 투자' : ''}</p><div class="table-wrap"><table id="club-roster-table"><thead><tr><th>선수</th><th>포지션</th><th>나이</th><th>OVR</th><th>주급</th><th>계약 만료</th><th>골 / 도움</th><th>기용·상태</th></tr></thead><tbody>${squad.map(p=>`<tr><td><button class="player-name" data-profile="${p.id}">${esc(p.name)}</button></td><td>${playerPosition(p)}</td><td>${p.age}</td><td>${rating(p)}</td><td>${G.wage(p).toFixed(2)}억</td><td>${p.contract}년</td><td>${p.goals} / ${p.leagueStats?.assists||0}</td><td>${cores.has(p.id)?'핵심 · ':''}${starters.has(p.id)?'선발':'벤치'}${p.loan?' · 임대':''}${p.injury?' · 부상':p.banned?' · 출장 정지':''}</td></tr>`).join('')}</tbody></table></div><p class="field-help">현재 소속 1군 명단입니다. 선수 이름을 누르면 상세 능력과 커리어 기록을 볼 수 있습니다.</p>`,'club-roster-modal');
   const parent=G.reserveParent(state,club);
+  $('#modal .modal-desc').insertAdjacentHTML('afterend',`<button class="secondary" data-club-records="${club.id}">구단 기록실 보기</button>`);
   const affiliates=parent?[parent]:state.clubs.filter(c=>c.reserveParentId===club.id);
   if (affiliates.length) {
     const links=affiliates.map(c=>`<button class="player-name" data-club-roster="${c.id}">${esc(c.name)}</button>`).join(' · ');
@@ -405,7 +461,12 @@ function closeModal(restoreRoster=false) { if (seasonStarting) return; if (batch
 document.addEventListener('click', event => {
   const b = event.target.closest('button, a.brand'); if (!b || b.disabled) return;
   if (b.matches('a.brand')) { event.preventDefault(); page = 'overview'; render(); }
+  else if (b.dataset.page === 'records') openClubRecords(0);
   else if (b.dataset.page) { page = b.dataset.page; selectedSlot = null; render(); window.scrollTo(0, 0); }
+  else if (b.hasAttribute('data-club-records')) openClubRecords(Number(b.dataset.clubRecords));
+  else if (b.dataset.recordTab) { recordTab=b.dataset.recordTab; recordLimit=25; render(); }
+  else if (b.dataset.recordSort) { recordSort=b.dataset.recordSort; recordLimit=25; render(); }
+  else if (b.hasAttribute('data-record-more')) { recordLimit+=25; render(); }
   else if (b.dataset.negotiate) negotiate(Number(b.dataset.negotiate));
   else if(b.dataset.negotiateLoan)negotiate(Number(b.dataset.negotiateLoan),true);
   else if(b.dataset.auction)auctionModal(Number(b.dataset.auction));
@@ -527,6 +588,7 @@ function profileActions(p) {
   return `<div class="scout-report">${r?.remaining === 0 ? `<b>잠재력 ${p.potential} / ${G.MAX_OVR}</b><span>${p.potential - G.ovr(p) > 10 ? '성장 가능성이 큰 선수' : '즉시 전력감'} · 요구 주급 약 ${G.wage(p).toFixed(2)}억</span>` : r ? `<span>스카우팅 진행 중 · ${r.remaining}경기 후 완료</span>` : `<button class="secondary full" data-scout="${p.id}">${icon('search')}정밀 스카우팅 · 0.5억</button>`}</div>`;
 }
 function managementPage() {
+  if (page === 'records') return clubRecordsPage();
   if (page === 'training') return trainingPage();
   if (page === 'youth') return youthPage();
   if (page === 'office') return officePage();
