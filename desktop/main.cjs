@@ -41,6 +41,8 @@ if (!app.requestSingleInstanceLock({office})) {
 } else {
   app.on('second-instance',(_event,_argv,_dir,request)=>app.whenReady().then(()=>createWindow(request?.office===true)));
   app.whenReady().then(() => {
+    const port=process.env.TOUCHLINE_TEST_USER_DATA?Number(process.env.TOUCHLINE_TEST_OFFICE_PORT||0):47832;
+    require('./office-link.cjs').serveOfficeLink(()=>windows.get(''),port);
     protocol.registerSource('touchline', {
       routes: [{ match: { host: 'app' }, source: { type: 'directory', root: app.getAppPath() } }]
     });

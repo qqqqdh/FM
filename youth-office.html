@@ -10,6 +10,8 @@
 <body>
   <main>
     <header><div><p class="brand">TOUCHLINE</p><h1>유스 운영실</h1></div><button id="reload" type="button">커리어 다시 열기</button></header>
+    <label class="field" id="source-field" hidden>커리어 선택 <select id="source"><option value="game">설치된 게임과 연동</option><option value="local">웹에 저장된 커리어</option></select></label>
+    <p id="link-state" role="status"></p>
     <section class="career"><div><h2 id="club">커리어 불러오는 중</h2><p id="calendar"></p></div>
       <div class="files"><button id="import">세이브 가져오기</button><input id="file" type="file" accept=".json,application/json" hidden><button id="export" disabled>JSON 내보내기</button></div></section>
     <div class="stats"><section><h3>영입 대상 FA</h3><strong id="free">—</strong></section><section><h3>우리 유스</h3><strong id="academy">—</strong></section><section><h3>임대 대상 유스</h3><strong id="eligible">—</strong></section><section><h3>옵션 임대 중</h3><strong id="away">—</strong></section></div>

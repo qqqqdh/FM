@@ -1,5 +1,5 @@
-const CACHE = 'touchline-shell-v22';
-const FILES = ['./', './index.html', './style.css', './world.js', './engine.js', './season-worker.js', './manager.js', './career-storage.js', './app.js', './youth-office.html', './youth-office.css', './youth-office.js', './youth-office-worker.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE = 'touchline-shell-v23';
+const FILES = ['./', './index.html', './style.css', './world.js', './engine.js', './season-worker.js', './manager.js', './career-storage.js', './app.js', './youth-office.html', './youth-office.css', './youth-office.js', './youth-office-worker.js', './youth-office-actions.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));

@@ -505,8 +505,10 @@ document.addEventListener('submit', e => {
   else $('#deal-feedback').innerHTML = `${optionCounter(r)}<p class="warning-text">${esc(r.message)}</p>${r.salaryCounter !== undefined ? `<button type="button" class="secondary small" data-salary-counter="${r.salaryCounter}">요구 주급 적용</button>` : ''}${r.counter !== undefined ? `<button type="button" class="secondary small" data-counter="${r.counter}">역제안 금액 적용</button>` : ''}`;
 });
 document.addEventListener('input', e => { if (e.target.id === 'market-search') { marketLimit = 40; marketQuery = e.target.value; $('#market-results').innerHTML = marketTable(marketPlayers()); } });
+let gameFileLoading=false;
 document.addEventListener('change', async e => {
   if (e.target.id !== 'import-save' || !e.target.files[0]) return;
+  gameFileLoading=true;
   try {
     if (e.target.files[0].size > 400000000) throw new Error('size');
     const imported = JSON.parse(await e.target.files[0].text());
@@ -517,6 +519,7 @@ document.addEventListener('change', async e => {
     const saved = save(); render();
     if (await saved) toast(converted ? '구버전 일정과 컵을 현재 규칙으로 변환해 불러왔습니다.' : '저장된 커리어를 불러오고 자동 저장했습니다.');
   } catch { toast('이 버전에서 읽을 수 없는 저장 파일입니다. 현재 커리어는 유지됩니다.'); }
+  finally {gameFileLoading=false;}
 });
 $('#modal').addEventListener('click', e => { if (e.target === $('#modal')) { const r = e.target.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeModal(true); } });
 $('#modal').addEventListener('cancel', e => { if (seasonStarting) e.preventDefault(); else if(returnClubRoster!==null&&$('#modal').classList.contains('player-profile-modal')){e.preventDefault();closeModal(true);} });
@@ -826,9 +829,56 @@ async function initialize() {
   render();
   if (!state.careerSelected) careerPicker();
   if (storageWarning) toast(storageWarning);
-  else save();
+  else await save();
 }
-initialize();
+let gameOfficeReady, gameOfficeQueue=Promise.resolve(), gameOfficeOwner=false;
+function gameOfficeRequest(request) {
+  const result=gameOfficeQueue.then(async()=>{
+    await gameOfficeReady;
+    await saveQueue;
+    const {action,value,revision}=request;
+    const reply=(ok,message,extra)=>({ok,message,linked:true,career:officeOverview(state,saveToken),revision:saveToken,...extra});
+    try {
+      if(!gameOfficeOwner||!state)throw new Error('게임이 커리어를 여는 중입니다.');
+      if(action==='export')return reply(true,'세이브 파일을 내보냈습니다.',officeExport(state));
+      if(storageWarning||saveStatus!=='자동 저장됨')throw new Error('게임의 자동 저장 상태를 확인해 주세요.');
+      if(action==='sync'&&revision===saveToken)return {ok:true,unchanged:true,linked:true};
+      if(action==='load'||action==='sync')return reply(true,state.careerSelected?'자동 저장된 커리어를 열었습니다.':'게임에서 커리어를 시작하거나 내보낸 JSON을 가져오세요.');
+      const imported=action==='import'?await officeImport(value):null;
+      if(seasonStarting||batchRunning||gameFileLoading||state.pending)throw new Error('게임에서 진행 중인 작업을 마친 뒤 다시 실행해 주세요.');
+      if(saveStatus!=='자동 저장됨')throw new Error('게임 저장이 끝난 뒤 다시 실행해 주세요.');
+      officeCheckRevision(revision,saveToken);
+      let message;
+      if(imported) {
+        state=imported;page='overview';viewedLeague=0;marketLeague='ALL';message='커리어를 가져왔습니다.';
+      } else message=officeMutation(state,action,value);
+      if(action!=='auto')closeModal();
+      render();
+      if(!await save())throw new Error('게임에서 저장을 완료하지 못했습니다. 게임 창의 저장 상태를 확인해 주세요.');
+      return reply(true,message);
+    } catch(error) {return reply(false,error.message);}
+  });
+  gameOfficeQueue=result.catch(()=>{});
+  return result;
+}
+function startGameOwner() {
+  gameOfficeOwner=true;
+  gameOfficeReady=initialize();
+  if(typeof BroadcastChannel==='function') {
+    const channel=new BroadcastChannel(officeChannelName);
+    channel.onmessage=async({data})=>{
+      if(data?.type==='hello')channel.postMessage({type:'ready',id:data.id});
+      if(data?.type==='command') {
+        try {channel.postMessage({type:'reply',id:data.id,result:await gameOfficeRequest(data.request)});}
+        catch(error){channel.postMessage({type:'reply',id:data.id,result:{ok:false,message:error.message}});}
+      }
+    };
+  }
+}
+if(navigator.locks&&typeof BroadcastChannel==='function') {
+  document.querySelector('#app').textContent='커리어를 여는 중입니다. 다른 게임 창이 열려 있으면 해당 창에서 이어가세요.';
+  navigator.locks.request(officeGameLock,()=>{startGameOwner();return new Promise(()=>{});});
+} else startGameOwner();
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
 window.addEventListener('error', function(e) {

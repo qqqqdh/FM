@@ -1,6 +1,6 @@
 {
   "name": "touchline",
-  "version": "0.3.18",
+  "version": "0.3.19",
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
@@ -28,6 +28,7 @@
       "manifest.webmanifest",
       "icons/**",
       "desktop/main.cjs",
+      "desktop/office-link.cjs",
       "package.json"
     ],
     "extraFiles": [{ "from": "desktop/Youth-Office.cmd", "to": "Youth-Office.cmd" }],
