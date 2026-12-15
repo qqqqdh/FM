@@ -1,6 +1,6 @@
 {
   "name": "touchline",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
@@ -19,6 +19,7 @@
       "style.css",
       "world.js",
       "engine.js",
+      "season-worker.js",
       "manager.js",
       "app.js",
       "sw.js",

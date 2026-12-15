@@ -269,9 +269,69 @@ function choosePlayer(slot) {
   const position = G.SLOTS[me().tactics.formation][slot];
   modal(`<span class="eyebrow">STARTING XI</span><h2>${position} 슬롯 · 선수 선택</h2><p class="modal-desc">이미 선발인 선수를 고르면 두 선수의 자리가 바뀝니다.</p><div class="selection-list">${G.roster(state).slice().sort((a, b) => G.lineupScore(b,position) - G.lineupScore(a,position)).map(p => `<button data-select-player="${p.id}" data-select-slot="${slot}" class="selection-row ${me().lineup[slot] === p.id ? 'selected' : ''}" ${!G.available(p) ? 'disabled' : ''}>${playerPosition(p)}<span><strong>${esc(p.name)}</strong><small>${G.suitability(p,position)<1 ? '보조 포지션 · 적합도 '+Math.round(G.suitability(p,position)*100)+'%' : '적합한 포지션'} · ${me().lineup.includes(p.id) ? '선발' : '벤치'}</small></span><span>${p.fitness}%</span>${rating(p)}</button>`).join('')}</div>`);
 }
+let seasonStarting = false;
+
+function simulateSeasonInWorker() {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker('./season-worker.js');
+    worker.onmessage = ({data}) => {
+      if (data.progress) { $('#season-progress').textContent = data.progress; return; }
+      worker.terminate();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.career);
+    };
+    worker.onerror = event => {
+      event.preventDefault();
+      worker.terminate();
+      reject(new Error(event.message || '시즌 계산을 완료하지 못했습니다.'));
+    };
+    worker.onmessageerror = () => {
+      worker.terminate();
+      reject(new Error('새 시즌 데이터를 읽을 수 없습니다.'));
+    };
+    try { worker.postMessage(state); }
+    catch (error) { worker.terminate(); reject(error); }
+  });
+}
+
+// A directly opened HTML file cannot load a worker in Chromium. Yield for paint between stages there.
+const paintSeasonProgress = () => new Promise(resolve => setTimeout(resolve, 25));
+async function simulateSeasonLocally() {
+  const career = structuredClone(state), steps = G.seasonSteps(career);
+  let step = steps.next();
+  while (!step.done) {
+    $('#season-progress').textContent = step.value;
+    await paintSeasonProgress();
+    step = steps.next();
+  }
+  if (!step.value) throw new Error('남은 시즌 일정을 먼저 완료해 주세요.');
+  return career;
+}
+
+async function startNextSeason() {
+  if (seasonStarting || batchRunning) return;
+  seasonStarting = true;
+  try {
+    modal(`<h2>${state.season + 1} 시즌 준비 중</h2><p id="season-progress" role="status">커리어를 준비하고 있습니다.</p>`);
+    $('#modal .modal-close').remove();
+    await paintSeasonProgress();
+    // Commit only a fully computed season so a failed calculation leaves the current career playable.
+    state = await (location.protocol === 'file:' || typeof Worker === 'undefined' ? simulateSeasonLocally() : simulateSeasonInWorker());
+    $('#season-progress').textContent = '새 시즌을 저장하고 있습니다.';
+    render();
+    if (await save()) toast(`${state.season} 시즌을 시작했습니다.`);
+  } catch (error) {
+    toast(`시즌 전환 오류 · ${error.message}`);
+  } finally {
+    seasonStarting = false;
+    closeModal();
+  }
+}
+
 function previewMatch() {
+  if (seasonStarting) return;
   if (state.pending) { openLive(true); return; }
-  if (state.week >= state.totalWeeks) { closeModal(); G.nextSeason(state); save(); render(); toast(`${state.season} 시즌 시작! 구단 지원금과 계약·임대·성장 결과를 확인하세요.`); return; }
+  if (state.week >= state.totalWeeks) { return startNextSeason(); }
   const fixture = G.nextFixture(state);
   if (!fixture) {
     const remaining=remainingLeagueGames();
@@ -287,7 +347,7 @@ function matchReport(m) {
 }
 function help() { const rounds = leagueRounds(state.leagues[0]); modal(`<span class="eyebrow">THE MANAGER'S HANDBOOK</span><h2>당신이 만드는 축구.</h2><div class="guide"><div><b>01</b><p><strong>스쿼드를 완성하세요</strong>이적시장에서 현금 영입 또는 선수 + 현금 트레이드를 제안하세요. 제안이 낮으면 구단이 역제안을 보냅니다. 인박스의 매각 제안으로 예산을 확보할 수 있습니다.</p></div><div><b>02</b><p><strong>철학을 세우세요</strong>전술 보드에서 포메이션, 성향, 압박, 템포를 선택하세요. 유니폼을 누르면 선발을 교체합니다. 높은 압박은 점유율을, 빠른 템포는 공격 기회를 높이며 체력을 더 소모합니다.</p></div><div><b>03</b><p><strong>시즌을 이끄세요</strong>다음 경기 진행 → 킥오프로 한 라운드를 진행합니다. 전술·선수 능력·체력·홈 이점과 확률이 결과에 반영됩니다. 주급이 정산되고 벤치 선수는 체력을 회복합니다.</p></div></div><div class="tip">이적시장: 1~5R, 12~14R, 시즌 종료 후 여름 4주 · FA 상시 영입 · 우리 리그: ${rounds}경기 · 등록 인원: 최대 25명 · 시즌 상금 및 새 시즌 지원금 지급 · 23개국 1~4부 자동 승강 · 컵 대회는 리그 라운드 후 자동 진행</div><p class="field-help">같은 브라우저에 자동 저장됩니다. 사이드바 하단의 나의 감독 커리어에서 저장 파일을 백업·복원할 수 있습니다. 실제 구단 이름과 가상 선수, 자체 리그 형식을 사용한 독립 게임이며 상용 Football Manager와 관련이 없습니다.</p>`); }
 function settings() { modal(`<span class="eyebrow">YOUR CAREER</span><h2>나의 감독 커리어</h2><p class="modal-desc">${state.season} 시즌 · ${state.week}라운드 완료 · ${esc(me().name)}</p><div class="settings-buttons"><button class="secondary" data-action="export">${icon('save')}저장 파일 다운로드</button><button class="secondary file-label" data-action="import">저장 파일 불러오기</button><input type="file" id="import-save" accept=".json,application/json" hidden><button class="danger" data-action="reset-prompt">새 커리어 시작</button></div><p class="field-help">새 커리어를 시작하면 현재 브라우저 저장을 덮어씁니다. 진행 상황을 보관하려면 먼저 저장 파일을 내려받으세요.</p>`); }
-function closeModal(restoreRoster=false) { if (batchRunning) { batchStop=true; return; } if(restoreRoster&&returnClubRoster!==null&&$('#modal').classList.contains('player-profile-modal')){const id=returnClubRoster,scroll=returnClubRosterScroll;returnClubRoster=null;clubRoster(id);$('#modal').scrollTop=scroll;return;}returnClubRoster=null;$('#modal').close(); selectedSlot = null; }
+function closeModal(restoreRoster=false) { if (seasonStarting) return; if (batchRunning) { batchStop=true; return; } if(restoreRoster&&returnClubRoster!==null&&$('#modal').classList.contains('player-profile-modal')){const id=returnClubRoster,scroll=returnClubRosterScroll;returnClubRoster=null;clubRoster(id);$('#modal').scrollTop=scroll;return;}returnClubRoster=null;$('#modal').close(); selectedSlot = null; }
 document.addEventListener('click', event => {
   const b = event.target.closest('button, a.brand'); if (!b || b.disabled) return;
   if (b.matches('a.brand')) { event.preventDefault(); page = 'overview'; render(); }
@@ -355,7 +415,7 @@ document.addEventListener('change', async e => {
   } catch { toast('이 버전에서 읽을 수 없는 저장 파일입니다. 현재 커리어는 유지됩니다.'); }
 });
 $('#modal').addEventListener('click', e => { if (e.target === $('#modal')) { const r = e.target.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeModal(true); } });
-$('#modal').addEventListener('cancel', e => { if(returnClubRoster!==null&&$('#modal').classList.contains('player-profile-modal')){e.preventDefault();closeModal(true);} });
+$('#modal').addEventListener('cancel', e => { if (seasonStarting) e.preventDefault(); else if(returnClubRoster!==null&&$('#modal').classList.contains('player-profile-modal')){e.preventDefault();closeModal(true);} });
 $('#modal').addEventListener('close', () => { selectedSlot = null; });
 function leagueTabs() {
   const cur = state.leagues[viewedLeague];
