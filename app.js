@@ -1,126 +1,7 @@
 'use strict';
-const G = FM, SAVE_KEY = 'touchline-save-v3';
+const G = FM;
 let state, storageWarning = '', page = 'overview', marketPos = 'ALL', marketQuery = '', watchOnly = false, selectedSlot = null, viewedLeague = 0, marketLeague = 'ALL', chosenLeague = 0, chosenNation = 'ENGLAND', marketLimit = 40, viewedCup = 'champions', returnClubRoster = null, returnClubRosterScroll = 0;
-let saveDatabase, saveToken, saveQueue = Promise.resolve(), saveRevision = 0, saveStatus = '저장 불러오는 중…';
-const archiveKey = SAVE_KEY + '-archive';
-const playerPools = ['players','academy','aiAcademy','retiredPlayers'];
-// The engine appends settled records, except transfers which are newest first. Player histories
-// are finalized at season rollover. Imports, upgrades on load and new seasons start a fresh archive.
-const historyTables = ['transfers','auctionHistory','directorSeasons','coachSeasons','reserveSeasons','economyLog','promotionPlayoffs','promotionHistory'];
-let committedArchive = null, pendingSaveWrites = 0;
-function splitCareer(raw, previous, token) {
-  const career = {...raw}, tables = [];
-  const fresh = !previous || previous.owner !== raw || previous.season !== raw.season;
-  const base = fresh ? {id:token, owner:raw, season:raw.season, tables:new Map(), players:new Map()} : previous;
-  const archive = fresh ? {id:token,tables:{},histories:new Map()} : null;
-  for (const key of historyTables) {
-    const rows = raw[key];
-    if (!Array.isArray(rows) || !rows.length) continue;
-    const newestFirst = key === 'transfers';
-    if (fresh) {
-      base.tables.set(key,{rows,length:rows.length,edge:newestFirst ? rows[0] : rows.at(-1)});
-      archive.tables[key] = rows;
-    }
-    const saved = base.tables.get(key);
-    if (!saved || rows !== saved.rows || rows.length < saved.length) continue;
-    const added = rows.length - saved.length;
-    if (rows[newestFirst ? added : saved.length-1] !== saved.edge) continue;
-    career[key] = newestFirst ? rows.slice(0,added) : rows.slice(saved.length);
-    tables.push(key);
-  }
-  for (const key of playerPools) {
-    if (!Array.isArray(raw[key])) continue;
-    career[key] = raw[key].map(p => {
-      if (!Array.isArray(p.history) || !p.history.length) return p;
-      if (fresh) {
-        base.players.set(p.id,{rows:p.history,length:p.history.length});
-        archive.histories.set(p.id,p.history);
-      }
-      const saved = base.players.get(p.id);
-      if (p.history !== saved?.rows || p.history.length !== saved.length) return p;
-      return {...p,history:p.id};
-    });
-  }
-  return {base,archive,record:{autosaveFormat:1,archiveId:base.id,career,tables}};
-}
-function joinCareer(record, archive) {
-  if (!archive || archive.id !== record.archiveId || !(archive.histories instanceof Map)) throw new Error('시즌 기록을 불러올 수 없습니다.');
-  const career = record.career;
-  for (const key of record.tables) {
-    const past = archive.tables[key], recent = career[key];
-    if (!historyTables.includes(key) || !Array.isArray(past) || !Array.isArray(recent)) throw new Error('구단 기록을 불러올 수 없습니다.');
-    career[key] = key === 'transfers' ? recent.concat(past) : past.concat(recent);
-  }
-  for (const key of playerPools) {
-    for (const p of career[key] || []) {
-      if (typeof p.history !== 'number') continue;
-      if (p.history !== p.id || !archive.histories.has(p.id)) throw new Error('선수 기록을 불러올 수 없습니다.');
-      p.history = archive.histories.get(p.id);
-    }
-  }
-  return career;
-}
-function openSaveDatabase() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('touchline', 3);
-    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('saves')) request.result.createObjectStore('saves'); };
-    request.onerror = () => reject(request.error);
-    let blocked = false;
-    request.onblocked = () => { blocked = true; reject(new Error('다른 게임 탭을 닫고 다시 시도하세요.')); };
-    request.onsuccess = () => {
-      if (blocked) { request.result.close(); return; }
-      request.result.onversionchange = () => request.result.close();
-      resolve(request.result);
-    };
-  });
-}
-function saveRecord(mode, raw) {
-  return new Promise((resolve, reject) => {
-    const transaction = saveDatabase.transaction('saves', mode), store = transaction.objectStore('saves');
-    const version = store.get(SAVE_KEY + '-revision'), token = mode === 'readwrite' ? crypto.getRandomValues(new Uint32Array(4)).join('-') : null;
-    let failure, archiveRead, nextArchive = null;
-    // Queue put() immediately to snapshot this call's state; abort the whole transaction on a stale revision.
-    let request;
-    if (mode === 'readwrite') {
-      // Until all earlier writes commit, another queued write may still replace the archive or abort.
-      try {
-        if (Array.isArray(raw?.players)) {
-          const split = splitCareer(raw,pendingSaveWrites ? null : committedArchive,token);
-          nextArchive = split.base;
-          if (split.archive) store.put(split.archive,archiveKey);
-          request = store.put(split.record,SAVE_KEY);
-        } else {
-          store.delete(archiveKey);
-          request = store.put(raw,SAVE_KEY);
-        }
-        store.put(token, SAVE_KEY + '-revision');
-      } catch (error) { transaction.abort(); reject(error); return; }
-      pendingSaveWrites++;
-      version.onsuccess = () => {
-        if ((version.result ?? null) !== saveToken) {
-          failure = new Error('다른 탭에서 커리어를 저장했습니다.');
-          failure.name = 'SaveConflictError';
-          transaction.abort();
-        }
-      };
-    } else {
-      request = store.get(SAVE_KEY);
-      request.onsuccess = () => {
-        if (request.result?.autosaveFormat === 1) archiveRead = store.get(archiveKey);
-      };
-    }
-    transaction.oncomplete = () => {
-      if (mode === 'readwrite') { pendingSaveWrites--; saveToken = token; committedArchive = nextArchive; }
-      else if (saveToken === undefined) saveToken = version.result ?? null;
-      try { resolve(archiveRead ? joinCareer(request.result,archiveRead.result) : request.result); }
-      catch (error) { reject(error); }
-    };
-    transaction.onabort = () => {
-      if (mode === 'readwrite') pendingSaveWrites--;
-      reject(failure || transaction.error || new Error('저장 실패'));
-    };
-  });
-}
+let saveQueue = Promise.resolve(), saveRevision = 0, saveStatus = '저장 불러오는 중…';
 const $ = q => document.querySelector(q);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const cash = n => `${Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 2 })}<small>억</small>`;
@@ -309,7 +190,7 @@ function leaguePage() {
   const latest = state.promotionPlayoffs?.filter(t => t.season === state.season - 1 && (t.league ? t.league === league.name : league.country === 'SPAIN' && league.tier === 4)) || [];
   const roundNames = { final: '결승', semifinal: '준결승', quarterfinal: '8강', round16: '16강', round32: '32강' };
   const playoffs = latest.length ? `<section class="panel"><div class="panel-head"><h2>${state.season-1} 승격 플레이오프</h2><span class="muted">${latest.length}개 대진 · 홈 앤드 어웨이</span></div><div class="fixtures">${latest.map(t => `<div class="fixture"><span class="round">${roundNames[t.round]}</span><span>${esc(state.clubs[t.low].name)}</span><b>${t.first[0]}:${t.first[1]} / ${t.second[1]}:${t.second[0]}${t.extra[0]+t.extra[1] ? ` / 연장 ${t.extra[1]}:${t.extra[0]}` : ''}</b><span>${esc(state.clubs[t.high].name)}</span><strong>${esc(state.clubs[t.winner].name)} 승</strong></div>`).join('')}</div></section>` : '';
-  return `${leagueTabs()}<section class="panel"><div class="panel-head"><h2>${state.season} ${esc(league.name)}</h2><span class="muted">${league.teams.length}개 구단${groupText} · 홈 & 어웨이 · ${rounds}라운드 · 리그 평가 ${G.leagueMarketLevel(state,viewedLeague).toFixed(1)} (국제대회 ${prestige>=0?'+':''}${prestige.toFixed(1)})</span></div>${tables}</section>${playoffs}<div class="league-bottom"><section class="panel"><div class="panel-head"><h2>${esc(me().name)} 경기 일정</h2></div><div class="fixtures">${state.fixtures.map((f, i) => {
+  return `${leagueTabs()}<section class="panel"><div class="panel-head"><h2>${state.season} ${esc(league.name)}</h2><span class="muted">${league.teams.length}개 구단${groupText} · 홈 & 어웨이 · ${rounds}라운드 · 국가 재정 계수 ${G.countryFinanceScale(state,league.flag).toFixed(3)} · 리그 평가 ${G.leagueMarketLevel(state,viewedLeague).toFixed(1)} (국제대회 ${prestige>=0?'+':''}${prestige.toFixed(1)})</span></div>${tables}</section>${playoffs}<div class="league-bottom"><section class="panel"><div class="panel-head"><h2>${esc(me().name)} 경기 일정</h2></div><div class="fixtures">${state.fixtures.map((f, i) => {
     const fixture = f.find(m => m.includes(0)), result = state.results.find(r => r.week === i && (r.h === 0 || r.a === 0));
     if (!fixture) return `<div class="fixture rest-fixture ${i === state.week ? 'next' : ''}"><span class="round">${String(i + 1).padStart(2, '0')}R</span><span class="muted">우리 팀 리그 휴식 주간</span><span class="muted">${i === state.week ? 'NEXT' : '—'}</span></div>`;
     const [h, a] = fixture;
@@ -745,7 +626,7 @@ function youthPage() {
   const allDevelopment=[...youths,...state.players.filter(p=>p.loan?.owner===0&&!p.loan.academy)];
   const league=state.youthLeague, current=league?.season===state.season, standing=league?.table.slice().sort((a,b)=>b.pts-a.pts||(b.gf-b.ga)-(a.gf-a.ga)), latest=league?.results.filter(m=>m.h===0||m.a===0).at(-1);
   const youthLeagueUI=`<section class="panel wellbeing"><div class="panel-head"><h2>유스리그</h2><span class="count">${current?`${league.round}/14경기`:league?`${league.season} 시즌 종료`:`${state.academy.length}/11명`}</span></div><p class="field-help">8팀 홈·원정 14경기 · 11명 이상 필요 · 유스 경기 360분마다 현재 능력 성장 (처음 정해진 잠재력이 한도). 참가 AI 구단의 23세 이하 선수도 성장합니다. 11명 미만이 되면 해당 경기는 몰수패입니다.</p>${current?`<p>우리 팀 ${standing.findIndex(t=>t.club===0)+1}위 · ${league.table[0].pts}점${latest?` · 최근 경기 ${esc(state.clubs[latest.h].name)} ${latest.hg}:${latest.ag} ${esc(state.clubs[latest.a].name)}`:''}</p><div class="table-wrap"><table><thead><tr><th>순위</th><th>팀</th><th>경기</th><th>승점</th><th>득실</th></tr></thead><tbody>${standing.map((t,i)=>`<tr><td>${i+1}</td><td>${esc(state.clubs[t.club].name)} U23</td><td>${t.played}</td><td>${t.pts}</td><td>${t.gf-t.ga}</td></tr>`).join('')}</tbody></table></div>`:`<button class="primary" data-join-youth-league>유소년리그 참가하기</button>${league?.season===state.season?'<p class="field-help">이번 시즌 참가를 마쳤습니다.</p>':''}`}</section>`;
-  return `${youthLeagueUI}<section class="panel wellbeing"><div class="panel-head"><h2>유스·임대 성적 한눈에 보기</h2><span class="count">${allDevelopment.length}명</span></div>${developmentTable(allDevelopment)}</section><div class="youth-hero"><span class="eyebrow">THE NEXT GENERATION</span><h2>미래의 주인공은<br>우리 안에 있습니다.</h2><p>유소년 시설 LV.${state.facilities.youth} · 매 시즌 새 유망주 5명 합류<br>미콜업 유스는 누적 보유하며, 24세가 되면 FA로 풀립니다. 임대 중인 미콜업 유스도 동일합니다.<br>임대를 보내 출전과 성장을 돕거나 1군으로 콜업하세요. 실전 경험이 없는 유스의 가치는 25%부터 시작합니다.</p><span class="youth-watermark">NEXT<br>XI.</span></div><div class="academy-grid">${youths.map(p=>`<section class="panel academy-card"><div class="academy-top"><span class="profile-avatar">${esc(p.name[0])}</span>${playerPosition(p)}<span class="muted">${p.age}세</span></div><h2>${esc(p.name)}</h2><p>${p.loan?'임대 중 · '+esc(state.clubs[p.club].name):'YOUTH ACADEMY · '+esc(me().short)}</p><div class="academy-ratings"><div><strong>${G.ovr(p)}</strong><span>현재 능력</span></div><div><strong>${p.potential}</strong><span>잠재력</span></div></div><p class="field-help">${p.loan?`${p.loan.until}년 복귀 · ${p.loan.purchasePrice!=null?'완전이적 옵션 '+p.loan.purchasePrice+'억':'완전이적 옵션 없음'} · 리그 ${loanRecord(p).matches}경기 ${loanRecord(p).goals}골 ${loanRecord(p).assists}도움`:`23세까지 ${24-p.age}시즌 · 유스 경기 ${(p.youthMinutes||0).toLocaleString()}분 · 콜업 전 아카데미에 잔류`}</p><button class="secondary full" data-youth-profile="${p.id}">${p.loan?'임대 성적 보기':'유스 성적 보기'}</button>${p.loan?'':`<button class="primary full" data-promote="${p.id}" ${G.roster(state).length>=25?'disabled':''}>1군 콜업${icon('arrow')}</button><button class="secondary full" data-loan-out="${p.id}" ${!G.windowOpen(state)?'disabled':''}>임대 협상</button>`}</section>`).join('')}</div>`;
+  return `<div class="scout-tools"><a class="secondary small" href="youth-office.html" target="_blank" rel="noopener">유스 운영실 열기</a></div>${youthLeagueUI}<section class="panel wellbeing"><div class="panel-head"><h2>유스·임대 성적 한눈에 보기</h2><span class="count">${allDevelopment.length}명</span></div>${developmentTable(allDevelopment)}</section><div class="youth-hero"><span class="eyebrow">THE NEXT GENERATION</span><h2>미래의 주인공은<br>우리 안에 있습니다.</h2><p>유소년 시설 LV.${state.facilities.youth} · 매 시즌 새 유망주 5명 합류<br>미콜업 유스는 누적 보유하며, 24세가 되면 FA로 풀립니다. 임대 중인 미콜업 유스도 동일합니다.<br>임대를 보내 출전과 성장을 돕거나 1군으로 콜업하세요. 실전 경험이 없는 유스의 가치는 25%부터 시작합니다.</p><span class="youth-watermark">NEXT<br>XI.</span></div><div class="academy-grid">${youths.map(p=>`<section class="panel academy-card"><div class="academy-top"><span class="profile-avatar">${esc(p.name[0])}</span>${playerPosition(p)}<span class="muted">${p.age}세</span></div><h2>${esc(p.name)}</h2><p>${p.loan?'임대 중 · '+esc(state.clubs[p.club].name):'YOUTH ACADEMY · '+esc(me().short)}</p><div class="academy-ratings"><div><strong>${G.ovr(p)}</strong><span>현재 능력</span></div><div><strong>${p.potential}</strong><span>잠재력</span></div></div><p class="field-help">${p.loan?`${p.loan.until}년 복귀 · ${p.loan.purchasePrice!=null?'완전이적 옵션 '+p.loan.purchasePrice+'억':'완전이적 옵션 없음'} · 리그 ${loanRecord(p).matches}경기 ${loanRecord(p).goals}골 ${loanRecord(p).assists}도움`:`23세까지 ${24-p.age}시즌 · 유스 경기 ${(p.youthMinutes||0).toLocaleString()}분 · 콜업 전 아카데미에 잔류`}</p><button class="secondary full" data-youth-profile="${p.id}">${p.loan?'임대 성적 보기':'유스 성적 보기'}</button>${p.loan?'':`<button class="primary full" data-promote="${p.id}" ${G.roster(state).length>=25?'disabled':''}>1군 콜업${icon('arrow')}</button><button class="secondary full" data-loan-out="${p.id}" ${!G.windowOpen(state)?'disabled':''}>임대 협상</button>`}</section>`).join('')}</div>`;
 }
 function loanPanel() {
   const loans=state.players.filter(p=>p.loan?.owner===0);

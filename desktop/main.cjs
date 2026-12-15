@@ -7,26 +7,45 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'touchline', privileges: { standard: true, secure: true, supportFetchAPI: true } }
 ]);
 
-function createWindow() {
+const windows = new Map();
+function createWindow(office = false) {
+  const page = office ? 'youth-office.html' : '';
+  const existing = windows.get(page);
+  if (existing && !existing.isDestroyed()) {
+    if(existing.isMinimized()) existing.restore();
+    existing.focus();
+    return;
+  }
   const window = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 900, minHeight: 620,
+    width: office ? 1040 : 1440, height: 900, minWidth: office ? 640 : 900, minHeight: 620,
     autoHideMenuBar: true,
     icon: path.join(app.getAppPath(), 'icons', 'icon.ico'),
     // Keep timers running while minimized so batch match simulation does not stall.
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
   });
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  windows.set(page,window);
+  window.on('closed',()=>windows.delete(page));
+  window.webContents.setWindowOpenHandler(({url}) => {
+    if(url==='touchline://app/youth-office.html')createWindow(true);
+    return {action:'deny'};
+  });
   window.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('touchline://app/')) event.preventDefault();
   });
-  window.loadURL('touchline://app/');
+  window.loadURL('touchline://app/'+page);
 }
 
-app.whenReady().then(() => {
-  protocol.registerSource('touchline', {
-    routes: [{ match: { host: 'app' }, source: { type: 'directory', root: app.getAppPath() } }]
+const office = process.argv.includes('--youth-office');
+if (!app.requestSingleInstanceLock({office})) {
+  app.quit();
+} else {
+  app.on('second-instance',(_event,_argv,_dir,request)=>app.whenReady().then(()=>createWindow(request?.office===true)));
+  app.whenReady().then(() => {
+    protocol.registerSource('touchline', {
+      routes: [{ match: { host: 'app' }, source: { type: 'directory', root: app.getAppPath() } }]
+    });
+    createWindow(office);
   });
-  createWindow();
-});
-app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(office); });
+}
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
